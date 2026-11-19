@@ -1,3 +1,4 @@
+
 """Scheduled background jobs for SEER."""
 
 import logging
@@ -6,9 +7,11 @@ from datetime import datetime, timezone
 from app.core.database import SessionLocal
 from app.models.detection_rule import DetectionRule
 from app.services.detection import (
+    CORRELATION_RULE_NAME,
     DEFAULT_RULE_NAME,
     detect_configured_rules,
 )
+
 
 logger = logging.getLogger(__name__)
 
@@ -20,17 +23,21 @@ def run_scheduled_detection() -> None:
     Each organization gets its own database session so an error
     processing one organization does not stop the others.
     """
+
     logger.info("SEER scheduled detection job started")
     lookup_db = SessionLocal()
 
     try:
-        # Only schedule organizations with enabled failed-login rules.
-        # This avoids silently running the default rule for organizations
-        # that have not enabled a detection rule.
+        # Discover organizations with either supported rule type enabled.
         organization_rows = (
             lookup_db.query(DetectionRule.organization_id)
             .filter(
-                DetectionRule.rule_type == DEFAULT_RULE_NAME,
+                DetectionRule.rule_type.in_(
+                    (
+                        DEFAULT_RULE_NAME,
+                        CORRELATION_RULE_NAME,
+                    )
+                ),
                 DetectionRule.is_enabled.is_(True),
             )
             .distinct()

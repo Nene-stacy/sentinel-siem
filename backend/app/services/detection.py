@@ -11,6 +11,8 @@ from app.models.event import Event
 
 
 DEFAULT_RULE_NAME = "repeated_failed_logins"
+CORRELATION_RULE_NAME = "failed_logins_followed_by_success"
+
 DEFAULT_THRESHOLD = 5
 DEFAULT_WINDOW_MINUTES = 5
 DEFAULT_SEVERITY = 4
@@ -30,7 +32,7 @@ def _event_is_newer(
     candidate: Event,
     previous: Event | None,
 ) -> bool:
-    """Check whether the candidate is newer than the event already tracked."""
+    """Check whether the candidate is newer than the tracked event."""
 
     if previous is None:
         return True
@@ -41,7 +43,7 @@ def _event_is_newer(
     if candidate_time != previous_time:
         return candidate_time > previous_time
 
-    # If timestamps match, use the database IDs for consistent ordering.
+    # Use database IDs for deterministic ordering when timestamps match.
     return candidate.id > previous.id
 
 
@@ -63,7 +65,7 @@ def detect_failed_logins(
     can have a new linked alert created only when newer qualifying
     activity occurs after the cooldown.
 
-    tenant_id must come from the authenticated user's organization.
+    The tenant ID must come from the authenticated organization's context.
     """
 
     if threshold < 1:
@@ -81,7 +83,7 @@ def detect_failed_logins(
     current_time = _as_utc(now or datetime.now(timezone.utc))
     cutoff_time = current_time - timedelta(minutes=window_minutes)
 
-    # Always restrict event searches to the authenticated organization.
+    # Never mix events belonging to different organizations.
     recent_events = (
         db.query(Event)
         .filter(
@@ -107,19 +109,15 @@ def detect_failed_logins(
         if len(events) < threshold:
             continue
 
-        # This stable key identifies a rule/IP combination, not a single
-        # occurrence. It is used to find that combination's alert history.
+        # Identify the rule/source combination.
         if rule_id is None:
-            correlation_key = (
-                f"{DEFAULT_RULE_NAME}:{source_ip}"
-            )
+            correlation_key = f"{DEFAULT_RULE_NAME}:{source_ip}"
         else:
             correlation_key = (
                 f"{DEFAULT_RULE_NAME}:rule-{rule_id}:{source_ip}"
             )
 
-        # Retain compatibility with older alerts that used the stable key
-        # directly, and find newer alerts with incident-specific keys.
+        # Support both legacy stable keys and incident-specific keys.
         existing_alert = (
             db.query(Alert)
             .filter(
@@ -147,17 +145,16 @@ def detect_failed_logins(
                 else None
             )
 
-            # The same previously considered activity must never create
-            # a new incident simply because detection ran again.
+            # Re-running detection over the same activity must not
+            # create another incident.
             if not _event_is_newer(latest_event, previous_event):
                 continue
 
             previous_status = existing_alert.status.upper()
 
             if previous_status != "RESOLVED":
-                # Track the newest event considered while this alert is
-                # active. This prevents that same activity being treated
-                # as a new incident after the alert is later resolved.
+                # Track the most recent activity considered for this
+                # active alert so it is not reused as a new incident.
                 existing_alert.event_id = latest_event.id
                 database_changed = True
                 continue
@@ -167,8 +164,7 @@ def detect_failed_logins(
                 + timedelta(minutes=cooldown_minutes)
             )
 
-            # Activity during the cooldown is recorded as considered,
-            # but it does not generate another alert.
+            # Suppress another alert while the cooldown is active.
             if _as_utc(latest_event.timestamp) < cooldown_ends_at:
                 existing_alert.event_id = latest_event.id
                 database_changed = True
@@ -184,8 +180,7 @@ def detect_failed_logins(
             ", ".join(usernames) if usernames else "unknown"
         )
 
-        # Every distinct incident gets its own key. The database's
-        # tenant/key uniqueness constraint protects concurrent runs.
+        # Each distinct incident gets its own deduplication key.
         deduplication_key = (
             f"{correlation_key}:incident-{latest_event.id}"
         )
@@ -224,10 +219,198 @@ def detect_failed_logins(
             database_changed = True
 
         except IntegrityError:
-            # Another detection run may have inserted this incident first.
+            # Another detection run may have created the incident first.
             continue
 
     if database_changed:
+        db.commit()
+
+        for alert in generated_alerts:
+            db.refresh(alert)
+
+    return generated_alerts
+
+
+def detect_failed_logins_followed_by_success(
+    db: Session,
+    tenant_id: int,
+    threshold: int = 3,
+    window_minutes: int = 10,
+    now: datetime | None = None,
+    severity: int = 4,
+    rule_name: str = CORRELATION_RULE_NAME,
+    rule_id: int | None = None,
+) -> list[Alert]:
+    """
+    Correlate repeated authentication failures followed by a success.
+
+    A correlation is created when at least `threshold` failures precede
+    a successful login within the configured time window.
+
+    A failed event matches a successful event when they share a username
+    OR a source IP. All event searches are restricted to one organization.
+
+    This sequence is a suspicious signal for investigation, not proof
+    that an account has been compromised.
+    """
+
+    if threshold < 1:
+        raise ValueError("threshold must be at least 1")
+
+    if window_minutes < 1:
+        raise ValueError("window_minutes must be at least 1")
+
+    if not 1 <= severity <= 5:
+        raise ValueError("severity must be between 1 and 5")
+
+    current_time = _as_utc(now or datetime.now(timezone.utc))
+    cutoff_time = current_time - timedelta(minutes=window_minutes)
+
+    # Examine successful logins within the recent detection window.
+    successful_events = (
+        db.query(Event)
+        .filter(
+            Event.tenant_id == tenant_id,
+            Event.event_type == "authentication_success",
+            Event.timestamp >= cutoff_time,
+            Event.timestamp <= current_time,
+        )
+        .order_by(Event.timestamp.asc(), Event.id.asc())
+        .all()
+    )
+
+    generated_alerts: list[Alert] = []
+
+    for success_event in successful_events:
+        success_time = _as_utc(success_event.timestamp)
+
+        # We need an identifier to relate the failure events to this login.
+        match_conditions = []
+
+        if success_event.source_ip:
+            match_conditions.append(
+                Event.source_ip == success_event.source_ip
+            )
+
+        if success_event.username:
+            match_conditions.append(
+                Event.username == success_event.username
+            )
+
+        if not match_conditions:
+            continue
+
+        lookback_time = success_time - timedelta(
+            minutes=window_minutes
+        )
+
+        # Count only failures that occurred before the successful login.
+        # The tenant filter is mandatory for organization isolation.
+        failures = (
+            db.query(Event)
+            .filter(
+                Event.tenant_id == tenant_id,
+                Event.event_type == "authentication_failure",
+                Event.timestamp >= lookback_time,
+                Event.timestamp < success_time,
+                or_(*match_conditions),
+            )
+            .order_by(Event.timestamp.desc(), Event.id.desc())
+            .all()
+        )
+
+        if len(failures) < threshold:
+            continue
+
+        # Include the saved rule ID when present, so separate rules
+        # can each track the same successful-login event independently.
+        if rule_id is None:
+            deduplication_key = (
+                "failed-login-success:v1:"
+                f"success-event-{success_event.id}"
+            )
+        else:
+            deduplication_key = (
+                "failed-login-success:v1:"
+                f"rule-{rule_id}:"
+                f"success-event-{success_event.id}"
+            )
+
+        existing_alert = (
+            db.query(Alert)
+            .filter(
+                Alert.tenant_id == tenant_id,
+                Alert.deduplication_key == deduplication_key,
+            )
+            .first()
+        )
+
+        if existing_alert is not None:
+            continue
+
+        context_parts = []
+
+        if success_event.username:
+            context_parts.append(
+                f"username={success_event.username}"
+            )
+
+        if success_event.source_ip:
+            context_parts.append(
+                f"source_ip={success_event.source_ip}"
+            )
+
+        context_summary = ", ".join(context_parts)
+
+        related_event_ids = ", ".join(
+            str(event.id) for event in failures[:10]
+        )
+
+        identity = (
+            success_event.username
+            or success_event.source_ip
+            or f"event {success_event.id}"
+        )
+
+        alert = Alert(
+            tenant_id=tenant_id,
+            event_id=success_event.id,
+            previous_alert_id=None,
+            alert_type="SENTINEL",
+            source="sentinel",
+            source_alert_id=None,
+            deduplication_key=deduplication_key,
+            rule_name=rule_name,
+            title=(
+                "Successful login following repeated failures: "
+                f"{identity}"
+            )[:255],
+            description=(
+                f"Detected {len(failures)} failed authentication "
+                f"attempts followed by a successful login within "
+                f"{window_minutes} minutes. "
+                f"Matching context: {context_summary}. "
+                f"Related failed event IDs: {related_event_ids}. "
+                "Investigate this sequence to determine whether "
+                "the successful login was legitimate."
+            ),
+            severity=severity,
+            status="OPEN",
+            detected_at=current_time,
+        )
+
+        try:
+            with db.begin_nested():
+                db.add(alert)
+                db.flush()
+
+            generated_alerts.append(alert)
+
+        except IntegrityError:
+            # Another detection run may have created this alert first.
+            continue
+
+    if generated_alerts:
         db.commit()
 
         for alert in generated_alerts:
@@ -242,21 +425,22 @@ def detect_configured_rules(
     now: datetime | None = None,
 ) -> list[Alert]:
     """
-    Run this organization's enabled saved failed-login rules.
+    Run enabled, supported saved rules for one organization.
 
-    Organizations without saved rules keep the legacy default behavior.
+    Organizations without saved rules retain the legacy default
+    failed-login detection behavior.
     """
 
     rules = (
         db.query(DetectionRule)
         .filter(
             DetectionRule.organization_id == tenant_id,
-            DetectionRule.rule_type == DEFAULT_RULE_NAME,
         )
         .order_by(DetectionRule.id.asc())
         .all()
     )
 
+    # Preserve the legacy default behavior when no rules have been saved.
     if not rules:
         return detect_failed_logins(
             db=db,
@@ -272,17 +456,32 @@ def detect_configured_rules(
         if not rule.is_enabled:
             continue
 
-        generated_alerts.extend(
-            detect_failed_logins(
-                db=db,
-                tenant_id=tenant_id,
-                threshold=rule.threshold,
-                window_minutes=rule.window_minutes,
-                now=now,
-                rule_name=rule.name,
-                severity=rule.severity,
-                rule_id=rule.id,
+        if rule.rule_type == DEFAULT_RULE_NAME:
+            generated_alerts.extend(
+                detect_failed_logins(
+                    db=db,
+                    tenant_id=tenant_id,
+                    threshold=rule.threshold,
+                    window_minutes=rule.window_minutes,
+                    now=now,
+                    rule_name=rule.name,
+                    severity=rule.severity,
+                    rule_id=rule.id,
+                )
             )
-        )
+
+        elif rule.rule_type == CORRELATION_RULE_NAME:
+            generated_alerts.extend(
+                detect_failed_logins_followed_by_success(
+                    db=db,
+                    tenant_id=tenant_id,
+                    threshold=rule.threshold,
+                    window_minutes=rule.window_minutes,
+                    now=now,
+                    severity=rule.severity,
+                    rule_name=rule.name,
+                    rule_id=rule.id,
+                )
+            )
 
     return generated_alerts

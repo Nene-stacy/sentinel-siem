@@ -5,7 +5,8 @@ import logging
 
 from apscheduler.schedulers.background import BackgroundScheduler
 from fastapi import FastAPI
-
+from app.api import ai
+from app.api import investigations
 from app.api.auth import router as auth_router
 from app.api.events import router as events_router
 from app.api.users import router as users_router
@@ -17,7 +18,7 @@ from app.services.scheduler import run_scheduled_detection
 from app.api.integration_credentials import (
 router as integration_credentials_router,
 )
-
+from app.api.incidents import router as incidents_router
 
 logger = logging.getLogger(__name__)
 
@@ -70,8 +71,9 @@ app.include_router(detection_router)
 app.include_router(alert_workflow_router)
 app.include_router(detection_rules_router)
 app.include_router(integration_credentials_router)
-
-
+app.include_router(ai.router)
+app.include_router(investigations.router)
+app.include_router(incidents_router)
 @app.get("/")
 def root():
     return {

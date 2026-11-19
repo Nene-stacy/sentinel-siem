@@ -1,0 +1,33 @@
+
+# Deployment secrets
+.env
+.env.*
+!.env.example
+
+# Python artifacts
+**/__pycache__/
+*.py[cod]
+**/.venv/
+**/venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Local databases and logs
+*.db
+*.sqlite
+*.sqlite3
+*.log
+eve.json
+alerts.json
+
+# Local tooling
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Deployment secrets
+.env
+.env.*
+!.env.example

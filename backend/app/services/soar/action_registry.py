@@ -1,0 +1,177 @@
+
+from dataclasses import dataclass
+from typing import Any, Callable
+
+from fastapi import HTTPException, status
+from sqlalchemy.orm import Session
+
+from app.models.alert import Alert
+from app.models.user import User
+
+
+ActionHandler = Callable[
+    [Session, Alert, User, dict[str, Any]],
+    dict[str, Any],
+]
+
+
+@dataclass(frozen=True)
+class ActionDefinition:
+    name: str
+    description: str
+    category: str
+    requires_approval: bool
+    destructive: bool = False
+
+
+ACTION_DEFINITIONS = {
+    "investigate": ActionDefinition(
+        name="investigate",
+        description="Coordinate an investigation of a security alert.",
+        category="investigation",
+        requires_approval=False,
+    ),
+    "enrich": ActionDefinition(
+        name="enrich",
+        description="Add contextual information to an alert.",
+        category="investigation",
+        requires_approval=False,
+    ),
+    "correlate": ActionDefinition(
+        name="correlate",
+        description="Find related security events and alerts.",
+        category="investigation",
+        requires_approval=False,
+    ),
+    "collect_forensics": ActionDefinition(
+        name="collect_forensics",
+        description="Collect approved forensic evidence from an endpoint.",
+        category="forensics",
+        requires_approval=True,
+    ),
+    "notify": ActionDefinition(
+        name="notify",
+        description="Send an authorized security notification.",
+        category="communication",
+        requires_approval=False,
+    ),
+    "create_incident": ActionDefinition(
+        name="create_incident",
+        description="Create an incident from related security alerts.",
+        category="incident_management",
+        requires_approval=False,
+    ),
+    "assign": ActionDefinition(
+        name="assign",
+        description="Assign an incident to an authorized analyst.",
+        category="incident_management",
+        requires_approval=False,
+    ),
+    "isolate_host": ActionDefinition(
+        name="isolate_host",
+        description="Restrict a host's network access.",
+        category="containment",
+        requires_approval=True,
+        destructive=True,
+    ),
+    "block_ip": ActionDefinition(
+        name="block_ip",
+        description="Request a firewall rule to block an IP address.",
+        category="containment",
+        requires_approval=True,
+        destructive=True,
+    ),
+    "disable_account": ActionDefinition(
+        name="disable_account",
+        description="Disable an account through an authorized identity integration.",
+        category="containment",
+        requires_approval=True,
+        destructive=True,
+    ),
+    "remediate": ActionDefinition(
+        name="remediate",
+        description="Perform an approved remediation operation.",
+        category="remediation",
+        requires_approval=True,
+        destructive=True,
+    ),
+    "report": ActionDefinition(
+        name="report",
+        description="Generate an investigation or incident report.",
+        category="reporting",
+        requires_approval=False,
+    ),
+}
+
+
+class ActionRegistry:
+    """Registers approved SEER action handlers."""
+
+    def __init__(self):
+        self._handlers: dict[str, ActionHandler] = {}
+
+    def register(self, action_name: str, handler: ActionHandler):
+        if action_name not in ACTION_DEFINITIONS:
+            raise ValueError(f"Unknown SEER action: {action_name}")
+
+        self._handlers[action_name] = handler
+
+    def get_available_actions(self) -> list[dict]:
+        """Return registered actions and their safety requirements."""
+        available = []
+
+        for name, definition in ACTION_DEFINITIONS.items():
+            available.append({
+                "name": name,
+                "description": definition.description,
+                "category": definition.category,
+                "requires_approval": definition.requires_approval,
+                "destructive": definition.destructive,
+                "implemented": name in self._handlers,
+            })
+
+        return available
+
+    def execute(
+        self,
+        action_name: str,
+        db: Session,
+        alert: Alert,
+        current_user: User,
+        parameters: dict | None = None,
+    ) -> dict:
+        definition = ACTION_DEFINITIONS.get(action_name)
+
+        if definition is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Unknown SEER action.",
+            )
+
+        if definition.requires_approval:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="This action requires an approval workflow.",
+            )
+
+        handler = self._handlers.get(action_name)
+
+        if handler is None:
+            raise HTTPException(
+                status_code=status.HTTP_501_NOT_IMPLEMENTED,
+                detail=f"The {action_name} action is not implemented yet.",
+            )
+
+        if current_user.organization_id != alert.tenant_id:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Alert not found.",
+            )
+
+        return handler(
+            db,
+            alert,
+            current_user,
+            parameters or {},
+        )
+action_registry = ActionRegistry()

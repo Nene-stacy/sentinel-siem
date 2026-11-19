@@ -14,7 +14,8 @@ from app.models.alert import Alert
 from app.models.investigation_note import InvestigationNote
 from app.models.detection_rule import DetectionRule
 from app.models.integration_credential import IntegrationCredential
-
+from app.models.incident import Incident
+from app.models.incident_alert import IncidentAlert
 target_metadata = Base.metadata
 
 load_dotenv()

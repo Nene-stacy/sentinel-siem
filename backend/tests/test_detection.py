@@ -14,6 +14,9 @@ from app.models.organization import Organization
 from app.services.detection import detect_failed_logins
 from app.models.detection_rule import DetectionRule
 from app.services.detection import detect_configured_rules
+from app.services.detection import (
+    detect_failed_logins_followed_by_success,
+)
 
 
 @pytest.fixture
@@ -634,4 +637,173 @@ def test_new_activity_during_cooldown_is_suppressed(db_session):
         .filter(Alert.tenant_id == organization.id)
         .count()
         == 1
+    )
+
+
+def test_failed_logins_followed_by_success_create_alert(db_session):
+    """Three failures followed by a successful login create an alert."""
+
+    organization = create_organization(
+        db_session,
+        "Correlation Organization",
+        "correlation-org",
+    )
+
+    now = datetime(2026, 10, 27, 12, 0, tzinfo=timezone.utc)
+    success_time = now - timedelta(seconds=10)
+
+    for attempt in range(3):
+        record_failed_login(
+            db_session,
+            organization.id,
+            success_time - timedelta(seconds=(attempt + 1) * 30),
+        )
+
+    success_event = Event(
+        tenant_id=organization.id,
+        timestamp=success_time,
+        source="wazuh",
+        event_type="authentication_success",
+        severity=2,
+        source_ip="192.168.1.50",
+        username="testuser",
+        message="Successful login",
+    )
+    db_session.add(success_event)
+    db_session.commit()
+    db_session.refresh(success_event)
+
+    alerts = detect_failed_logins_followed_by_success(
+        db_session,
+        tenant_id=organization.id,
+        threshold=3,
+        window_minutes=10,
+        now=now,
+    )
+
+    assert len(alerts) == 1
+    assert alerts[0].event_id == success_event.id
+    assert alerts[0].tenant_id == organization.id
+    assert alerts[0].rule_name == (
+        "failed_logins_followed_by_success"
+    )
+    assert alerts[0].severity == 4
+    assert alerts[0].status == "OPEN"
+    assert "3 failed authentication attempts" in alerts[0].description
+
+    # Re-running detection must not create another alert.
+    repeated_result = detect_failed_logins_followed_by_success(
+        db_session,
+        tenant_id=organization.id,
+        threshold=3,
+        window_minutes=10,
+        now=now,
+    )
+
+    assert repeated_result == []
+    assert db_session.query(Alert).count() == 1
+
+
+def test_success_without_enough_prior_failures_creates_no_alert(
+    db_session,
+):
+    """Two failed logins are insufficient for a threshold of three."""
+
+    organization = create_organization(
+        db_session,
+        "Correlation Organization",
+        "correlation-org",
+    )
+
+    now = datetime(2026, 10, 27, 12, 0, tzinfo=timezone.utc)
+    success_time = now - timedelta(seconds=10)
+
+    for attempt in range(2):
+        record_failed_login(
+            db_session,
+            organization.id,
+            success_time - timedelta(seconds=(attempt + 1) * 30),
+        )
+
+    db_session.add(
+        Event(
+            tenant_id=organization.id,
+            timestamp=success_time,
+            source="wazuh",
+            event_type="authentication_success",
+            severity=2,
+            source_ip="192.168.1.50",
+            username="testuser",
+            message="Successful login",
+        )
+    )
+    db_session.commit()
+
+    alerts = detect_failed_logins_followed_by_success(
+        db_session,
+        tenant_id=organization.id,
+        threshold=3,
+        window_minutes=10,
+        now=now,
+    )
+
+    assert alerts == []
+
+
+def test_failed_logins_from_another_organization_do_not_correlate(
+    db_session,
+):
+    """Events from a different tenant must never trigger this rule."""
+
+    organization_a = create_organization(
+        db_session,
+        "Organization A",
+        "org-a",
+    )
+    organization_b = create_organization(
+        db_session,
+        "Organization B",
+        "org-b",
+    )
+
+    now = datetime(2026, 10, 27, 12, 0, tzinfo=timezone.utc)
+    success_time = now - timedelta(seconds=10)
+
+    # All failures belong to Organization B.
+    for attempt in range(3):
+        record_failed_login(
+            db_session,
+            organization_b.id,
+            success_time - timedelta(seconds=(attempt + 1) * 30),
+        )
+
+    # Organization A has a successful login from the same context.
+    db_session.add(
+        Event(
+            tenant_id=organization_a.id,
+            timestamp=success_time,
+            source="wazuh",
+            event_type="authentication_success",
+            severity=2,
+            source_ip="192.168.1.50",
+            username="testuser",
+            message="Successful login",
+        )
+    )
+    db_session.commit()
+
+    alerts = detect_failed_logins_followed_by_success(
+        db_session,
+        tenant_id=organization_a.id,
+        threshold=3,
+        window_minutes=10,
+        now=now,
+    )
+
+    assert alerts == []
+    assert (
+        db_session.query(Alert)
+        .filter(Alert.tenant_id == organization_a.id)
+        .count()
+        == 0
     )

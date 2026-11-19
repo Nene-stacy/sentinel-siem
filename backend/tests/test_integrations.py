@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
-
+from app.models.event import Event
 from app.core.auth import get_current_user
 from app.core.database import Base
 from app.core.tenant import get_db
@@ -231,8 +231,26 @@ def test_valid_wazuh_key_ingests_alert_and_deduplicates(
     )
 
     assert first_response.status_code == 200
-
     first_alert = first_response.json()
+        # Verify that the Wazuh alert produced one normalized event.
+    organization = test_environment["organization"]
+
+    normalized_events = (
+        db_session.query(Event)
+        .filter(
+            Event.tenant_id == organization.id,
+            Event.source == "wazuh",
+            Event.message == payload["full_log"],
+        )
+        .all()
+    )
+
+    assert len(normalized_events) == 1
+
+    normalized_event = normalized_events[0]
+
+    assert normalized_event.event_type == "authentication_failure"
+    assert normalized_event.severity == 2
 
     assert first_alert["tenant_id"] == organization.id
     assert first_alert["source"] == "wazuh"
@@ -262,7 +280,21 @@ def test_valid_wazuh_key_ingests_alert_and_deduplicates(
     )
 
     assert len(stored_alerts) == 1
+        # Verify that the alert links to its normalized event.
+    assert stored_alerts[0].event_id == normalized_event.id
 
+    # Repeated delivery must not create a second normalized event.
+    normalized_events_after_retry = (
+        db_session.query(Event)
+        .filter(
+            Event.tenant_id == organization.id,
+            Event.source == "wazuh",
+            Event.message == payload["full_log"],
+        )
+        .all()
+    )
+
+    assert len(normalized_events_after_retry) == 1
 def test_wazuh_key_cannot_choose_another_organization(
     client,
     db_session,

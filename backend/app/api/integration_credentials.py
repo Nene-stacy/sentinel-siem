@@ -1,31 +1,33 @@
+
 """API endpoints for managing external integration credentials."""
 
+import hashlib
 import logging
+from datetime import datetime, timezone
+from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import (
+    APIRouter,
+    Depends,
+    Header,
+    HTTPException,
+    status,
+)
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.core.auth import get_current_user
 from app.core.permissions import ORG_ADMIN, require_roles
 from app.core.tenant import get_db
+from app.models.alert import Alert
+from app.models.event import Event
 from app.models.user import User
 from app.schemas.integration_credential import (
     IntegrationCredentialCreate,
     IntegrationCredentialCreated,
 )
-from app.services.integration_credentials import (
-    create_integration_credential,
-)
-import hashlib
-from datetime import datetime, timezone
-
-from fastapi import Header
-
-from app.models.alert import Alert
-from app.schemas.alert import AlertResponse
 from app.schemas.wazuh import WazuhAlertPayload
 from app.services.integration_credentials import (
+    create_integration_credential,
     verify_integration_credential,
 )
 
@@ -90,6 +92,12 @@ def create_credential(
         created_at=credential.created_at,
     )
 
+
+# ---------------------------------------------------------
+# WAZUH NORMALIZATION HELPERS
+# ---------------------------------------------------------
+
+
 def map_wazuh_severity(level: int) -> int:
     """Map Wazuh rule levels (0–16) to SEER severity (1–5)."""
 
@@ -101,12 +109,203 @@ def map_wazuh_severity(level: int) -> int:
         return 3
     if level <= 12:
         return 4
+
     return 5
+
+
+def _get_wazuh_data_value(
+    data: dict[str, Any] | None,
+    keys: tuple[str, ...],
+) -> str | None:
+    """Extract a useful value from common Wazuh data fields."""
+
+    if not data:
+        return None
+
+    containers = [data]
+
+    win_data = data.get("win")
+
+    if isinstance(win_data, dict):
+        containers.append(win_data)
+
+        event_data = win_data.get("eventdata")
+
+        if isinstance(event_data, dict):
+            containers.append(event_data)
+
+    for container in containers:
+        for key in keys:
+            value = container.get(key)
+
+            if value is not None and str(value).strip():
+                return str(value).strip()
+
+    return None
+
+
+def _get_wazuh_int(
+    data: dict[str, Any] | None,
+    keys: tuple[str, ...],
+) -> int | None:
+    """Extract an integer such as a network port from Wazuh data."""
+
+    value = _get_wazuh_data_value(data, keys)
+
+    if value is None:
+        return None
+
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return None
+
+    if not 0 <= number <= 65535:
+        return None
+
+    return number
+
+
+def _get_wazuh_string_list(value: Any) -> list[str]:
+    """Normalize Wazuh MITRE values into a list of strings."""
+
+    if value is None:
+        return []
+
+    if isinstance(value, list):
+        return [
+            str(item).strip()
+            for item in value
+            if item is not None and str(item).strip()
+        ]
+
+    if isinstance(value, str) and value.strip():
+        return [value.strip()]
+
+    return []
+
+
+def _classify_wazuh_event(
+    payload: WazuhAlertPayload,
+) -> str:
+    """
+    Map recognizable Wazuh authentication activity to SEER event types.
+
+    Windows Security Event IDs are checked first because they provide
+    reliable indications of successful or failed logons.
+    """
+
+    data = payload.data or {}
+
+    # Check Windows Security Event IDs first.
+    win_data = data.get("win")
+
+    if isinstance(win_data, dict):
+        system_data = win_data.get("system")
+
+        if isinstance(system_data, dict):
+            event_id = str(
+                system_data.get("eventID", "")
+            ).strip()
+
+            if event_id == "4625":
+                return "authentication_failure"
+
+            if event_id == "4624":
+                return "authentication_success"
+
+    extra = payload.rule.model_extra or {}
+    raw_groups = extra.get("groups", [])
+
+    if isinstance(raw_groups, str):
+        groups = [raw_groups.lower()]
+    elif isinstance(raw_groups, list):
+        groups = [
+            str(group).lower()
+            for group in raw_groups
+        ]
+    else:
+        groups = []
+
+    failure_group_markers = (
+        "authentication_failed",
+        "authentication_failure",
+        "auth_failure",
+        "failed_login",
+        "login_failed",
+    )
+
+    success_group_markers = (
+        "authentication_success",
+        "authentication_succeeded",
+        "auth_success",
+        "successful_login",
+        "login_success",
+    )
+
+    if any(
+        marker in group
+        for group in groups
+        for marker in failure_group_markers
+    ):
+        return "authentication_failure"
+
+    if any(
+        marker in group
+        for group in groups
+        for marker in success_group_markers
+    ):
+        return "authentication_success"
+
+    searchable_text = (
+        f"{payload.rule.description} "
+        f"{payload.full_log or ''}"
+    ).lower()
+
+    failure_phrases = (
+        "authentication failure",
+        "authentication failed",
+        "failed password",
+        "failed login",
+        "login failed",
+        "logon failure",
+        "logon failed",
+        "invalid user",
+        "invalid credentials",
+    )
+
+    success_phrases = (
+        "authentication succeeded",
+        "successful login",
+        "accepted password",
+        "login successful",
+        "logon successful",
+        "session opened for user",
+    )
+
+    if any(
+        phrase in searchable_text
+        for phrase in failure_phrases
+    ):
+        return "authentication_failure"
+
+    if any(
+        phrase in searchable_text
+        for phrase in success_phrases
+    ):
+        return "authentication_success"
+
+    return "wazuh_alert"
+
+
+# ---------------------------------------------------------
+# WAZUH ALERT INGESTION
+# ---------------------------------------------------------
 
 
 @router.post(
     "/wazuh/alerts",
-    response_model=AlertResponse,
+    status_code=status.HTTP_201_CREATED,
 )
 def ingest_wazuh_alert(
     payload: WazuhAlertPayload,
@@ -117,12 +316,11 @@ def ingest_wazuh_alert(
     db: Session = Depends(get_db),
 ):
     """
-    Accept a Wazuh alert using an organization-scoped API key.
-
-    The organization is derived from the verified credential, never
-    from the submitted Wazuh payload.
+    Accept a Wazuh alert, normalize it into a SEER event,
+    and store a linked alert for the correct organization.
     """
 
+    # 1. Validate the integration API key.
     if not x_seer_api_key:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -143,8 +341,9 @@ def ingest_wazuh_alert(
             headers={"WWW-Authenticate": "ApiKey"},
         )
 
-    # Hash the external alert ID to build a compact, stable
-    # deduplication key scoped to this integration credential.
+    organization_id = credential.organization_id
+
+    # 2. Generate a tenant-scoped deduplication key.
     external_id_hash = hashlib.sha256(
         payload.id.encode("utf-8")
     ).hexdigest()
@@ -156,84 +355,315 @@ def ingest_wazuh_alert(
     existing = (
         db.query(Alert)
         .filter(
-            Alert.tenant_id == credential.organization_id,
+            Alert.tenant_id == organization_id,
+            Alert.source == "wazuh",
             Alert.deduplication_key == deduplication_key,
         )
         .first()
     )
 
-    # Wazuh may retry delivery. Return the existing alert instead
-    # of creating a duplicate.
+    # A retry must not create a second event or alert.
     if existing is not None:
         return existing
 
+    # 3. Normalize the timestamp.
     detected_at = payload.timestamp or datetime.now(timezone.utc)
 
     if detected_at.tzinfo is None:
         detected_at = detected_at.replace(tzinfo=timezone.utc)
+    else:
+        detected_at = detected_at.astimezone(timezone.utc)
 
-    description_parts = [
+    # 4. Prepare the original Wazuh data.
+    event_type = _classify_wazuh_event(payload)
+    data = payload.data or {}
+
+    # 5. Extract Windows event sections.
+    win_data = data.get("win")
+
+    if not isinstance(win_data, dict):
+        win_data = {}
+
+    system_data = win_data.get("system")
+
+    if not isinstance(system_data, dict):
+        system_data = {}
+
+    event_data = win_data.get("eventdata")
+
+    if not isinstance(event_data, dict):
+        event_data = {}
+
+    # 6. Extract network information.
+    source_ip = _get_wazuh_data_value(
+        data,
+        ("srcip", "src_ip", "source_ip", "ipAddress"),
+    )
+
+    destination_ip = _get_wazuh_data_value(
+        data,
+        ("dstip", "dst_ip", "destination_ip"),
+    )
+
+    source_port = _get_wazuh_int(
+        data,
+        ("srcport", "src_port", "source_port", "ipPort"),
+    )
+
+    destination_port = _get_wazuh_int(
+        data,
+        ("dstport", "dst_port", "destination_port"),
+    )
+
+    network_protocol = _get_wazuh_data_value(
+        data,
+        ("protocol", "transport", "network_protocol"),
+    )
+
+    # 7. Extract user and endpoint information.
+    username = _get_wazuh_data_value(
+        data,
         (
-            f"Wazuh rule {payload.rule.id}, "
-            f"level {payload.rule.level}: "
-            f"{payload.rule.description}"
+            "srcuser",
+            "dstuser",
+            "username",
+            "user",
+            "user_name",
+            "targetUserName",
+            "TargetUserName",
+            "subjectUserName",
+            "SubjectUserName",
+        ),
+    )
+
+    hostname = (
+        system_data.get("computer")
+        or (payload.agent.name if payload.agent else None)
+    )
+
+    agent_id = payload.agent.id if payload.agent else None
+    agent_name = payload.agent.name if payload.agent else None
+    agent_ip = payload.agent.ip if payload.agent else None
+
+    # 8. Extract Windows authentication information.
+    windows_event_id = system_data.get("eventID")
+
+    logon_type = _get_wazuh_data_value(
+        data,
+        ("logonType", "logon_type"),
+    )
+
+    authentication_package = _get_wazuh_data_value(
+        data,
+        (
+            "authenticationPackageName",
+            "authentication_package",
+            "authPackage",
+        ),
+    )
+
+    failure_reason = _get_wazuh_data_value(
+        data,
+        ("failureReason", "failure_reason"),
+    )
+
+    status_value = _get_wazuh_data_value(
+        data,
+        ("status", "Status"),
+    )
+
+    sub_status = _get_wazuh_data_value(
+        data,
+        ("subStatus", "sub_status"),
+    )
+
+    event_status = status_value
+
+    if sub_status:
+        event_status = (
+            f"{status_value or 'unknown'}; "
+            f"sub_status={sub_status}"
         )
-    ]
 
-    if payload.agent is not None:
-        agent_details = []
+    # 9. Extract process information.
+    process_name = _get_wazuh_data_value(
+        data,
+        ("processName", "process_name", "image", "process"),
+    )
 
-        if payload.agent.name:
-            agent_details.append(f"name={payload.agent.name}")
-        if payload.agent.id:
-            agent_details.append(f"id={payload.agent.id}")
-        if payload.agent.ip:
-            agent_details.append(f"ip={payload.agent.ip}")
+    process_id = _get_wazuh_data_value(
+        data,
+        ("processId", "processID", "process_id", "pid"),
+    )
 
-        if agent_details:
-            description_parts.append(
-                "Agent: " + ", ".join(agent_details)
-            )
+    process_command_line = _get_wazuh_data_value(
+        data,
+        ("commandLine", "command_line", "processCommandLine"),
+    )
 
-    if payload.location:
-        description_parts.append(
-            f"Wazuh location: {payload.location}"
-        )
+    # 10. Extract Wazuh rule and MITRE information.
+    rule_extra = payload.rule.model_extra or {}
 
-    if payload.full_log:
-        description_parts.append(
-            "Full log: " + payload.full_log[:4000]
-        )
+    mitre_data = rule_extra.get("mitre", {})
 
-    alert = Alert(
-        tenant_id=credential.organization_id,
-        event_id=None,
-        alert_type="SOURCE",
+    if not isinstance(mitre_data, dict):
+        mitre_data = {}
+
+    mitre_tactics = _get_wazuh_string_list(
+        mitre_data.get("tactic") or mitre_data.get("tactics")
+    )
+
+    mitre_techniques = _get_wazuh_string_list(
+        mitre_data.get("technique") or mitre_data.get("techniques")
+    )
+
+    rule_groups = _get_wazuh_string_list(
+        rule_extra.get("groups")
+    )
+
+    # 11. Determine SEER severity and authentication outcome.
+    severity = map_wazuh_severity(payload.rule.level)
+
+    message = (
+        payload.full_log or payload.rule.description
+    )[:4000]
+
+    action = None
+    outcome = None
+
+    if event_type == "authentication_failure":
+        action = "logon"
+        outcome = "failure"
+
+    elif event_type == "authentication_success":
+        action = "logon"
+        outcome = "success"
+
+    # 12. Preserve the complete original Wazuh payload.
+    raw_data = payload.model_dump(mode="json")
+
+    event_metadata = {
+        "wazuh_location": payload.location,
+        "manager": payload.manager,
+        "decoder": payload.decoder,
+        "rule_groups": rule_groups,
+    }
+
+    # 13. Create the normalized SEER event.
+    event = Event(
+        tenant_id=organization_id,
+        timestamp=detected_at,
         source="wazuh",
-        source_alert_id=payload.id,
-        deduplication_key=deduplication_key,
-        rule_name=f"wazuh:{payload.rule.id}",
-        title=payload.rule.description[:255],
-        description="\n".join(description_parts),
-        severity=map_wazuh_severity(payload.rule.level),
-        status="OPEN",
-        detected_at=detected_at,
+        event_type=event_type,
+        severity=severity,
+        message=message,
+        action=action,
+        outcome=outcome,
+        source_ip=source_ip,
+        destination_ip=destination_ip,
+        source_port=source_port,
+        destination_port=destination_port,
+        network_protocol=network_protocol,
+        hostname=hostname,
+        agent_id=agent_id,
+        agent_name=agent_name,
+        agent_ip=agent_ip,
+        username=username,
+        process_name=process_name,
+        process_id=process_id,
+        process_command_line=process_command_line,
+        windows_event_id=(
+            str(windows_event_id)
+            if windows_event_id is not None
+            else None
+        ),
+        logon_type=logon_type,
+        authentication_package=authentication_package,
+        failure_reason=failure_reason,
+        event_status=event_status,
+        rule_id=payload.rule.id,
+        rule_name=payload.rule.description,
+        mitre_tactics=mitre_tactics,
+        mitre_techniques=mitre_techniques,
+        raw_data=raw_data,
+        event_metadata=event_metadata,
     )
 
     try:
+        db.add(event)
+        db.flush()
+
+        # 14. Prepare the linked SOURCE alert.
+        description_parts = [
+            (
+                f"Wazuh rule {payload.rule.id}, "
+                f"level {payload.rule.level}: "
+                f"{payload.rule.description}"
+            ),
+            f"Normalized event type: {event_type}",
+        ]
+
+        if payload.agent is not None:
+            agent_details = []
+
+            if payload.agent.name:
+                agent_details.append(
+                    f"name={payload.agent.name}"
+                )
+
+            if payload.agent.id:
+                agent_details.append(
+                    f"id={payload.agent.id}"
+                )
+
+            if payload.agent.ip:
+                agent_details.append(
+                    f"ip={payload.agent.ip}"
+                )
+
+            if agent_details:
+                description_parts.append(
+                    "Agent: " + ", ".join(agent_details)
+                )
+
+        if payload.location:
+            description_parts.append(
+                f"Wazuh location: {payload.location}"
+            )
+
+        if payload.full_log:
+            description_parts.append(
+                "Full log: " + payload.full_log[:4000]
+            )
+
+        alert = Alert(
+            tenant_id=organization_id,
+            event_id=event.id,
+            alert_type="SOURCE",
+            source="wazuh",
+            source_alert_id=payload.id,
+            deduplication_key=deduplication_key,
+            rule_name=f"wazuh:{payload.rule.id}",
+            title=payload.rule.description[:255],
+            description="\n".join(description_parts),
+            severity=severity,
+            status="OPEN",
+            detected_at=detected_at,
+        )
+
         db.add(alert)
         db.commit()
         db.refresh(alert)
 
     except IntegrityError:
-        # Another request might have inserted the same alert
-        # between our duplicate check and database commit.
         db.rollback()
 
+        # A concurrent delivery might have created this alert first.
         existing = (
             db.query(Alert)
             .filter(
-                Alert.tenant_id == credential.organization_id,
+                Alert.tenant_id == organization_id,
+                Alert.source == "wazuh",
                 Alert.deduplication_key == deduplication_key,
             )
             .first()
@@ -244,13 +674,16 @@ def ingest_wazuh_alert(
 
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="Could not store the Wazuh alert due to a database constraint",
+            detail="Could not store the Wazuh alert",
         )
 
     logger.info(
-        "Wazuh alert ingested: alert_id=%s organization_id=%s",
+        "Wazuh alert ingested: alert_id=%s event_id=%s "
+        "organization_id=%s event_type=%s",
         alert.id,
-        credential.organization_id,
+        event.id,
+        organization_id,
+        event_type,
     )
 
     return alert
