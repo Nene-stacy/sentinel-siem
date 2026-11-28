@@ -9,6 +9,7 @@ from app.models.incident import Incident
 from app.models.incident_alert import IncidentAlert
 from app.models.user import User
 from app.services.audit import record_audit
+from typing import Protocol
 ALLOWED_TRANSITIONS = {
     "OPEN": {
         "INVESTIGATING",
@@ -160,7 +161,7 @@ def _serialize_incident(
 
 def create_incident(
     db: Session,
-    current_user: User,
+    current_user: User | SystemActor,
     title: str,
     description: str,
     severity: int,
@@ -221,6 +222,9 @@ def create_incident(
                 "priority": priority,
                 "alert_ids": [alert.id for alert in alerts],
                 "assigned_to": assigned_to,
+                "created_by_type": (
+                    "SYSTEM" if current_user.id is None else "USER"
+                ),
             },
         )
 

@@ -8,6 +8,9 @@ from sqlalchemy.orm import Session
 from app.models.alert import Alert
 from app.models.detection_rule import DetectionRule
 from app.models.event import Event
+from app.services.automated_response import (
+    evaluate_automated_responses,
+)
 
 
 DEFAULT_RULE_NAME = "repeated_failed_logins"
@@ -227,6 +230,7 @@ def detect_failed_logins(
 
         for alert in generated_alerts:
             db.refresh(alert)
+            evaluate_automated_responses(db, alert)
 
     return generated_alerts
 
@@ -415,6 +419,7 @@ def detect_failed_logins_followed_by_success(
 
         for alert in generated_alerts:
             db.refresh(alert)
+            evaluate_automated_responses(db, alert)
 
     return generated_alerts
 

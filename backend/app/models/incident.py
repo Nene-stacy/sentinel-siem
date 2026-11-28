@@ -82,7 +82,7 @@ class Incident(Base):
     # Keep track of who originally created the incident.
     created_by: Mapped[int] = mapped_column(
         ForeignKey("users.id"),
-        nullable=False,
+        nullable=True,
     )
 
     created_at: Mapped[datetime] = mapped_column(

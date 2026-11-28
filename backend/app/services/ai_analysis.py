@@ -260,3 +260,29 @@ def analyze_alert(
         analyzed_at=analyzed_at,
         analysis=analysis,
     )
+
+def get_automated_response_recommendation(
+    db: Session,
+    alert: Alert,
+):
+    """
+    Get AI recommendations without authorizing or executing actions.
+    """
+    if not AI_ENABLED:
+        return None
+
+    if not OLLAMA_BASE_URL.startswith(("http://", "https://")):
+        return None
+
+    try:
+        context = _build_alert_context(db, alert)
+        return _request_local_model(context)
+
+    except Exception:
+        import logging
+
+        logging.getLogger(__name__).exception(
+            "Automated AI recommendation failed for alert %s",
+            alert.id,
+        )
+        return None

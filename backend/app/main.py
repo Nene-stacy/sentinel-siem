@@ -19,7 +19,8 @@ from app.api.integration_credentials import (
 router as integration_credentials_router,
 )
 from app.api.incidents import router as incidents_router
-
+from app.api.responses import router as responses_router
+from app.services.soar import automated_actions  
 logger = logging.getLogger(__name__)
 
 
@@ -74,6 +75,7 @@ app.include_router(integration_credentials_router)
 app.include_router(ai.router)
 app.include_router(investigations.router)
 app.include_router(incidents_router)
+app.include_router(responses_router)
 @app.get("/")
 def root():
     return {

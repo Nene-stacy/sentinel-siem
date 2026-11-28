@@ -16,6 +16,10 @@ from app.models.detection_rule import DetectionRule
 from app.models.integration_credential import IntegrationCredential
 from app.models.incident import Incident
 from app.models.incident_alert import IncidentAlert
+from app.models.integration_config import IntegrationConfig
+from app.models.response_action import ResponseAction
+from app.models.response_approval import ResponseApproval
+from app.models.response_policy import ResponsePolicy
 target_metadata = Base.metadata
 
 load_dotenv()

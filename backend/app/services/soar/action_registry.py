@@ -7,10 +7,13 @@ from sqlalchemy.orm import Session
 
 from app.models.alert import Alert
 from app.models.user import User
+from app.services.soar.actors import SystemActor
 
+
+ActionActor = User | SystemActor
 
 ActionHandler = Callable[
-    [Session, Alert, User, dict[str, Any]],
+    [Session, Alert, ActionActor, dict[str, Any]],
     dict[str, Any],
 ]
 
@@ -105,19 +108,28 @@ ACTION_DEFINITIONS = {
 
 
 class ActionRegistry:
-    """Registers approved SEER action handlers."""
+    """Registers and executes approved SEER action handlers."""
 
     def __init__(self):
         self._handlers: dict[str, ActionHandler] = {}
 
-    def register(self, action_name: str, handler: ActionHandler):
+    def register(
+        self,
+        action_name: str,
+        handler: ActionHandler,
+    ) -> None:
+        action_name = action_name.strip().lower()
+
         if action_name not in ACTION_DEFINITIONS:
-            raise ValueError(f"Unknown SEER action: {action_name}")
+            raise ValueError(
+                f"Unknown SEER action: {action_name}"
+            )
 
         self._handlers[action_name] = handler
 
-    def get_available_actions(self) -> list[dict]:
-        """Return registered actions and their safety requirements."""
+    def get_available_actions(self) -> list[dict[str, Any]]:
+        """Return available actions and their implementation status."""
+
         available = []
 
         for name, definition in ACTION_DEFINITIONS.items():
@@ -137,9 +149,13 @@ class ActionRegistry:
         action_name: str,
         db: Session,
         alert: Alert,
-        current_user: User,
-        parameters: dict | None = None,
-    ) -> dict:
+        current_user: ActionActor,
+        parameters: dict[str, Any] | None = None,
+        approval_verified: bool = False,
+    ) -> dict[str, Any]:
+        """Validate and execute a registered action."""
+
+        action_name = action_name.strip().lower()
         definition = ACTION_DEFINITIONS.get(action_name)
 
         if definition is None:
@@ -148,7 +164,10 @@ class ActionRegistry:
                 detail="Unknown SEER action.",
             )
 
-        if definition.requires_approval:
+        # Destructive actions always require verified approval.
+        if (
+            definition.requires_approval or definition.destructive
+        ) and not approval_verified:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="This action requires an approval workflow.",
@@ -159,13 +178,22 @@ class ActionRegistry:
         if handler is None:
             raise HTTPException(
                 status_code=status.HTTP_501_NOT_IMPLEMENTED,
-                detail=f"The {action_name} action is not implemented yet.",
+                detail=(
+                    f"The {action_name} action is not implemented yet."
+                ),
             )
 
+        # Enforce tenant isolation for both human and automated actors.
         if current_user.organization_id != alert.tenant_id:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="Alert not found.",
+            )
+
+        if parameters is not None and not isinstance(parameters, dict):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Action parameters must be an object.",
             )
 
         return handler(
