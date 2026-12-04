@@ -30,5 +30,11 @@ class AlertResponse(BaseModel):
     severity: int
     status: str
     previous_alert_id: int | None
+
+    # SEER's reading of this alert: a summary, an assessment with a
+    # confidence, and suggested steps. Advice for a person, never an
+    # authorization: nothing acts because the model suggested it.
+    ai_recommendation: dict | None = None
+
     detected_at: datetime
     created_at: datetime

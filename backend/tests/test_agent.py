@@ -1,0 +1,510 @@
+"""SEER agent endpoints: heartbeat, log ingestion, inventory, downloads."""
+
+import hashlib
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from app.api import agent as agent_module
+from app.core.database import Base
+from app.core.security import hash_password
+from app.core.tenant import get_db
+from app.main import app
+from app.models.data_source import DataSource
+from app.models.event import Event
+from app.models.organization import Organization
+from app.models.user import User
+from tests.attack_samples import (
+    NETCAT_REVERSE_SHELL_CMDLINE,
+    PYTHON_REVERSE_SHELL_CMDLINE,
+)
+
+PASSWORD = "Correct-Horse-Battery-9"
+
+SSH_FAIL = (
+    "Nov 29 10:00:0{n} web-01 sshd[1234]: Failed password for invalid user "
+    "admin from 203.0.113.9 port 4000{n} ssh2"
+)
+NGINX_LINE = (
+    '198.51.100.20 - - [29/Nov/2026:10:00:01 +0000] '
+    '"GET /index.php?id=1%20union%20select%20password%20from%20users HTTP/1.1" '
+    '200 512 "-" "sqlmap/1.7"'
+)
+
+
+@pytest.fixture
+def env(monkeypatch):
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.drop_all(bind=engine)
+    Base.metadata.create_all(bind=engine)
+    Session = sessionmaker(bind=engine, autoflush=False, autocommit=False)
+
+    seed = Session()
+    for tag in ("a", "b"):
+        org = Organization(name=f"Org {tag}", slug=f"org-{tag}")
+        seed.add(org)
+        seed.flush()
+        seed.add(User(
+            organization_id=org.id, email=f"admin@{tag}.test",
+            password_hash=hash_password(PASSWORD), role="ORG_ADMIN", is_active=True,
+        ))
+    seed.commit()
+    seed.close()
+
+    def override_db():
+        session = Session()
+        try:
+            yield session
+        finally:
+            session.close()
+
+    app.dependency_overrides[get_db] = override_db
+
+    # Background detection opens its own session; keep it off in these tests.
+    monkeypatch.setattr(agent_module, "run_post_ingest", lambda *a, **k: None)
+
+    client = TestClient(app)
+
+    def admin(tag):
+        token = client.post(
+            "/api/v1/auth/login",
+            data={"username": f"admin@{tag}.test", "password": PASSWORD},
+        ).json()["access_token"]
+        return {"Authorization": f"Bearer {token}"}
+
+    yield client, admin, Session
+    app.dependency_overrides.clear()
+
+
+def add_device(client, headers, product="seer_agent", name="web-01"):
+    response = client.post(
+        "/api/v1/data-sources/", headers=headers,
+        json={"product": product, "name": name, "hostname": "web-01.example.com"},
+    )
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+def key(device):
+    return {"X-SEER-API-Key": device["api_key"]}
+
+
+def lines_payload(kind, lines, prefix="f1"):
+    return {"batches": [{
+        "source_type": kind,
+        "records": [{"log": line, "id": f"{prefix}:{index}"} for index, line in enumerate(lines)],
+    }]}
+
+
+def test_seer_agent_is_a_listed_product(env):
+    client, admin, _ = env
+    products = client.get("/api/v1/data-sources/products", headers=admin("a")).json()
+    assert any(p["id"] == "seer_agent" and p["source_type"] == "agent" for p in products)
+
+
+def test_heartbeat_records_host_and_marks_the_device_alive(env):
+    client, admin, _ = env
+    device = add_device(client, admin("a"))
+    assert device["last_heartbeat_at"] is None
+
+    response = client.post("/api/v1/agent/heartbeat", headers=key(device), json={
+        "version": "0.1.0", "hostname": "web-01", "os": "Ubuntu 24.04", "arch": "amd64",
+        "watching": [{"kind": "linux_syslog", "path": "/var/log/auth.log"}],
+    })
+    assert response.status_code == 200, response.text
+    assert response.json()["interval_seconds"] == 30
+
+    shown = client.get(f"/api/v1/data-sources/{device['id']}", headers=admin("a")).json()
+    assert shown["last_heartbeat_at"] is not None
+    assert shown["last_test_at"] is not None
+    assert shown["agent_info"]["os"] == "Ubuntu 24.04"
+    assert shown["agent_info"]["watching"][0]["path"] == "/var/log/auth.log"
+
+
+def test_agent_logs_become_events_with_device_and_hostname(env):
+    client, admin, Session = env
+    device = add_device(client, admin("a"))
+
+    payload = lines_payload("linux_syslog", [SSH_FAIL.format(n=i) for i in range(3)])
+    response = client.post("/api/v1/agent/ingest", headers=key(device), json=payload)
+    assert response.status_code == 200, response.text
+    assert response.json()["stored"] == 3
+
+    web = client.post(
+        "/api/v1/agent/ingest", headers=key(device),
+        json=lines_payload("web_access", [NGINX_LINE], prefix="f2"),
+    )
+    assert web.json()["stored"] == 1
+
+    db = Session()
+    events = db.query(Event).order_by(Event.id).all()
+    assert len(events) == 4
+    assert {e.data_source_id for e in events} == {device["id"]}
+
+    web_event = [e for e in events if e.source == "web"][0]
+    assert web_event.hostname == "web-01.example.com"
+    assert web_event.agent_name == "web-01"
+    assert web_event.event_type == "web_attack"
+
+    shown = client.get(f"/api/v1/data-sources/{device['id']}", headers=admin("a")).json()
+    assert shown["events_received"] == 4
+    db.close()
+
+
+def test_resending_a_batch_creates_no_duplicates_but_identical_lines_are_kept(env):
+    client, admin, Session = env
+    device = add_device(client, admin("a"))
+
+    same_line = SSH_FAIL.format(n=1)
+    payload = lines_payload("linux_syslog", [same_line, same_line])
+
+    first = client.post("/api/v1/agent/ingest", headers=key(device), json=payload).json()
+    assert first["stored"] == 2  # same text, different file offsets
+
+    again = client.post("/api/v1/agent/ingest", headers=key(device), json=payload).json()
+    assert again["stored"] == 0
+    assert again["duplicates"] == 2
+
+    db = Session()
+    assert db.query(Event).count() == 2
+    db.close()
+
+
+def test_agent_cannot_send_other_log_types(env):
+    client, admin, _ = env
+    device = add_device(client, admin("a"))
+
+    for kind in ("firewall", "windows", "email", "generic"):
+        response = client.post(
+            "/api/v1/agent/ingest", headers=key(device),
+            json=lines_payload(kind, ["x"]),
+        )
+        assert response.status_code == 403, kind
+
+
+def test_only_agent_keys_work_on_agent_endpoints(env):
+    client, admin, _ = env
+    other = add_device(client, admin("a"), product="linux_server", name="syslog-box")
+
+    for path, body in (
+        ("/api/v1/agent/heartbeat", {"version": "x"}),
+        ("/api/v1/agent/ingest", lines_payload("linux_syslog", ["x"])),
+    ):
+        assert client.post(path, headers=key(other), json=body).status_code == 403
+
+    assert client.post("/api/v1/agent/heartbeat", json={"version": "x"}).status_code == 401
+    assert client.post(
+        "/api/v1/agent/heartbeat", headers={"X-SEER-API-Key": "nonsense"},
+        json={"version": "x"},
+    ).status_code == 401
+
+
+def test_agent_key_cannot_be_used_on_the_generic_ingest_endpoint(env):
+    client, admin, _ = env
+    device = add_device(client, admin("a"))
+
+    response = client.post(
+        "/api/v1/ingest/linux_syslog", headers=key(device),
+        content=SSH_FAIL.format(n=1),
+    )
+    assert response.status_code == 403          
+    
+     
+def test_revoked_agent_is_refused(env):
+    client, admin, _ = env
+    device = add_device(client, admin("a"))
+    client.post(f"/api/v1/data-sources/{device['id']}/revoke", headers=admin("a"))
+
+    assert client.post(
+        "/api/v1/agent/heartbeat", headers=key(device), json={"version": "x"}
+    ).status_code == 401
+
+
+def test_events_land_in_the_keys_own_organization(env):
+    client, admin, Session = env
+    device_a = add_device(client, admin("a"), name="a-box")
+    device_b = add_device(client, admin("b"), name="b-box")
+
+    client.post("/api/v1/agent/ingest", headers=key(device_a),
+                json=lines_payload("linux_syslog", [SSH_FAIL.format(n=1)]))
+
+    db = Session()
+    orgs = {e.tenant_id for e in db.query(Event).all()}
+    assert len(orgs) == 1
+    assert client.get("/api/v1/events/", headers=admin("b")).json() == []
+    db.close()
+
+
+def test_malformed_and_oversized_requests_are_refused(env):
+    client, admin, _ = env
+    device = add_device(client, admin("a"))
+
+    assert client.post("/api/v1/agent/ingest", headers=key(device), json={}).status_code == 400
+    assert client.post(
+        "/api/v1/agent/ingest", headers=key(device),
+        content=b"not json",
+    ).status_code == 400
+
+    too_many = lines_payload("linux_syslog", ["x"] * 2000)
+    assert client.post("/api/v1/agent/ingest", headers=key(device), json=too_many).status_code == 413
+
+    junk = {"batches": [{"source_type": "linux_syslog",
+                         "records": ["plain string", {"log": 5, "id": "x"}, {"log": "ok"}]}]}
+    response = client.post("/api/v1/agent/ingest", headers=key(device), json=junk)
+    assert response.status_code == 200
+    assert response.json()["rejected"] == 3
+    assert response.json()["stored"] == 0
+
+
+def test_inventory_is_stored_and_counted(env):
+    client, admin, _ = env
+    device = add_device(client, admin("a"))
+
+    response = client.post("/api/v1/agent/inventory", headers=key(device), json={
+        "manager": "dpkg", "os_id": "ubuntu", "os_version": "24.04",
+        "packages": [{"name": "openssl", "version": "3.0.13-0ubuntu3.4"},
+                     {"name": "nginx", "version": "1.24.0-2ubuntu7"}],
+    })
+    assert response.status_code == 200, response.text
+    assert response.json()["packages"] == 2
+
+    shown = client.get(f"/api/v1/data-sources/{device['id']}", headers=admin("a")).json()
+    assert shown["package_count"] == 2
+    assert shown["inventory_at"] is not None
+
+    bad = client.post("/api/v1/agent/inventory", headers=key(device), json={
+        "manager": "dpkg", "packages": [{"name": "", "version": "1"}]})
+    assert bad.status_code == 422
+
+
+def test_download_endpoints(env, tmp_path, monkeypatch):
+    client, _, _ = env
+    monkeypatch.setattr(agent_module, "DIST_DIR", tmp_path)
+    monkeypatch.setattr(agent_module, "AGENT_DIR", tmp_path)
+
+    # Nothing built yet
+    assert client.get("/api/v1/agent/download/linux-amd64").status_code == 404
+    assert client.get("/api/v1/agent/download/windows-amd64").status_code == 404
+
+    binary = b"\x7fELF-fake-agent"
+    (tmp_path / "seer-agent-linux-amd64").write_bytes(binary)
+    (tmp_path / "install.sh").write_text("#!/bin/sh\necho hi\n")
+
+    got = client.get("/api/v1/agent/download/linux-amd64")
+    assert got.status_code == 200 and got.content == binary
+
+    checksum = client.get("/api/v1/agent/download/linux-amd64.sha256").text
+    assert checksum.startswith(hashlib.sha256(binary).hexdigest())
+
+    assert client.get("/api/v1/agent/install.sh").text.startswith("#!/bin/sh")
+
+
+# ---------------------------------------------------------
+# Network telemetry
+# ---------------------------------------------------------
+
+from app.services.ingestion.adapters.agent_telemetry import AgentTelemetryAdapter  # noqa: E402
+
+adapter = AgentTelemetryAdapter()
+
+
+def observation(kind, data, n=1):
+    return {"id": f"t:{kind}:{n}", "type": kind, "time": "2026-11-29T10:00:00Z", "data": data}
+
+
+def parse(kind, data):
+    return adapter.parse(observation(kind, data))
+
+
+def test_shell_connecting_to_the_internet_is_a_reverse_shell():
+    event = parse("network_connection", {
+        "proto": "tcp", "local_ip": "10.0.0.5", "local_port": 40000,
+        "remote_ip": "45.33.32.156", "remote_port": 4444,
+        "process": "bash", "pid": 4242, "exe": "/usr/bin/bash", "user": "www-data",
+        "state": "established",
+    })
+    assert event.signal.rule == "endpoint:reverse_shell"
+    assert event.signal.severity == 5
+    assert event.destination_ip == "45.33.32.156" and event.username == "www-data"
+
+
+def test_netcat_and_dev_tcp_are_also_reverse_shell_indicators():
+    for process, cmdline in (("nc", NETCAT_REVERSE_SHELL_CMDLINE),
+                             ("python3", PYTHON_REVERSE_SHELL_CMDLINE)):
+        event = parse("network_connection", {
+            "remote_ip": "45.33.32.156", "remote_port": 4444,
+            "process": process, "cmdline": cmdline,
+        })
+        assert event.signal and event.signal.rule == "endpoint:reverse_shell", process
+
+
+def test_program_from_a_temp_folder_calling_out_is_flagged():
+    event = parse("network_connection", {
+        "remote_ip": "185.199.108.153", "remote_port": 8081,
+        "process": "kworkerds", "exe": "/tmp/.x/kworkerds",
+    })
+    assert event.signal.rule == "endpoint:temp_program_network"
+
+
+def test_normal_connections_and_private_destinations_raise_no_signal():
+    web = parse("network_connection", {
+        "remote_ip": "93.184.216.34", "remote_port": 443,
+        "process": "curl", "exe": "/usr/bin/curl",
+    })
+    assert web.signal is None and web.severity == 1
+
+    internal = parse("network_connection", {
+        "remote_ip": "10.0.0.9", "remote_port": 5432,
+        "process": "bash", "exe": "/tmp/x",
+    })
+    assert internal.signal is None
+
+    assert parse("network_connection", {
+        "remote_ip": "not-an-ip", "remote_port": 1, "process": "bash",
+    }).signal is None
+
+
+def test_a_connection_attempt_is_marked_as_an_attempt():
+    event = parse("network_connection", {
+        "remote_ip": "45.33.32.156", "remote_port": 4444, "process": "bash", "state": "attempt",
+    })
+    assert event.outcome == "attempt" and "tried to connect" in event.message
+
+
+def test_new_listener_severity_and_suspicious_listener():
+    normal = parse("listening_port_opened", {
+        "proto": "tcp", "address": "127.0.0.1", "port": 5432, "process": "postgres", "exe": "/usr/lib/postgresql/16/bin/postgres",
+    })
+    assert normal.signal is None and normal.severity == 2
+
+    exposed = parse("listening_port_opened", {
+        "proto": "tcp", "address": "0.0.0.0", "port": 9000, "process": "node", "exe": "/srv/app/node",
+    })
+    assert exposed.signal is None and exposed.severity == 3
+
+    bind_shell = parse("listening_port_opened", {
+        "proto": "tcp", "address": "0.0.0.0", "port": 31337, "process": "nc", "exe": "/usr/bin/nc",
+    })
+    assert bind_shell.signal.rule == "endpoint:suspicious_listener"
+
+    temp = parse("listening_port_opened", {
+        "proto": "tcp", "address": "0.0.0.0", "port": 7000, "process": "a.out", "exe": "/dev/shm/a.out",
+    })
+    assert temp.signal and "temporary folder" in temp.signal.title
+
+
+def test_gateway_change_is_a_man_in_the_middle_signal_with_the_shared_rule_name():
+    event = parse("arp_gateway_changed", {
+        "gateway_ip": "192.0.2.1", "old_mac": "02:fc:00:00:00:05", "new_mac": "de:ad:be:ef:00:01",
+    })
+    assert event.event_type == "arp_spoofing"
+    assert event.signal.rule == "mitm:arp_spoofing" and event.signal.severity == 5
+    assert "T1557.002" in event.signal.mitre_techniques
+
+
+def test_malformed_observations_are_ignored():
+    assert adapter.parse("text") is None
+    assert adapter.parse({"type": "unknown", "data": {}}) is None
+    assert adapter.parse({"type": "network_connection", "data": "x"}) is None
+
+
+def telemetry_payload(records):
+    return {"batches": [{"source_type": "agent_telemetry", "records": records}]}
+
+
+def test_telemetry_is_stored_alerted_once_and_attributed_to_the_device(env):
+    client, admin, Session = env
+    device = add_device(client, admin("a"))
+
+    records = [
+        observation("network_connection", {
+            "remote_ip": "45.33.32.156", "remote_port": 4444, "process": "bash",
+            "pid": 31, "exe": "/usr/bin/bash", "user": "www-data", "proto": "tcp",
+        }, n=1),
+        observation("network_connection", {
+            "remote_ip": "45.33.32.156", "remote_port": 4445, "process": "bash",
+            "pid": 32, "exe": "/usr/bin/bash", "user": "www-data", "proto": "tcp",
+        }, n=2),
+        observation("listening_port_opened", {
+            "proto": "tcp", "address": "0.0.0.0", "port": 8081, "process": "app", "exe": "/srv/app",
+        }, n=3),
+    ]
+    response = client.post("/api/v1/agent/ingest", headers=key(device), json=telemetry_payload(records))
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["stored"] == 3 and body["rejected"] == 0
+
+    db = Session()
+    events = db.query(Event).order_by(Event.id).all()
+    assert {e.data_source_id for e in events} == {device["id"]}
+    assert all(e.hostname == "web-01.example.com" for e in events)
+
+    from app.models.alert import Alert
+    alerts = db.query(Alert).all()
+    assert len(alerts) == 1, "two reverse-shell connections from one host are one alert"
+    assert alerts[0].rule_name == "agent_telemetry:endpoint:reverse_shell"
+    db.close()
+
+    # Re-sending creates nothing new
+    again = client.post("/api/v1/agent/ingest", headers=key(device), json=telemetry_payload(records)).json()
+    assert again["stored"] == 0 and again["duplicates"] == 3
+
+
+def test_gateway_change_raises_one_critical_alert(env):
+    client, admin, Session = env
+    device = add_device(client, admin("a"))
+
+    records = [observation("arp_gateway_changed", {
+        "gateway_ip": "192.0.2.1", "old_mac": "02:fc:00:00:00:05", "new_mac": "de:ad:be:ef:00:01",
+    })]
+    assert client.post("/api/v1/agent/ingest", headers=key(device), json=telemetry_payload(records)).json()["stored"] == 1
+
+    from app.models.alert import Alert
+    db = Session()
+    alert = db.query(Alert).one()
+    assert alert.severity == 5 and "man-in-the-middle" in alert.title
+    db.close()
+
+
+def test_telemetry_with_unknown_type_or_oversized_data_is_rejected(env):
+    client, admin, _ = env
+    device = add_device(client, admin("a"))
+
+    records = [
+        {"id": "1", "type": "run_shell", "data": {"cmd": "id"}},
+        {"id": "2", "type": "network_connection", "data": {"blob": "x" * 9000}},
+        {"id": "3", "type": "network_connection", "data": "not a dict"},
+        {"type": "network_connection", "data": {}},
+        "garbage",
+    ]
+    response = client.post("/api/v1/agent/ingest", headers=key(device), json=telemetry_payload(records)).json()
+    assert response["stored"] == 0 and response["rejected"] == 5
+
+
+def test_heartbeat_carries_listening_ports_and_attribution(env):
+    client, admin, _ = env
+    device = add_device(client, admin("a"))
+
+    response = client.post("/api/v1/agent/heartbeat", headers=key(device), json={
+        "version": "0.2.0", "attribution": "partial", "telemetry_dropped": 3,
+        "listeners": [
+            {"proto": "tcp", "address": "0.0.0.0", "port": 22, "user": "root", "process": "sshd"},
+            {"proto": "tcp", "address": "127.0.0.1", "port": 5432},
+        ],
+    })
+    assert response.status_code == 200, response.text
+
+    shown = client.get(f"/api/v1/data-sources/{device['id']}", headers=admin("a")).json()
+    assert shown["agent_info"]["attribution"] == "partial"
+    assert [item["port"] for item in shown["agent_info"]["listeners"]] == [22, 5432]
+
+    too_many = [{"proto": "tcp", "address": "0.0.0.0", "port": n} for n in range(201)]
+    assert client.post("/api/v1/agent/heartbeat", headers=key(device),
+                       json={"version": "x", "listeners": too_many}).status_code == 422

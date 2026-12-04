@@ -25,6 +25,9 @@ class ActionDefinition:
     category: str
     requires_approval: bool
     destructive: bool = False
+    # An organization may let SEER run this without a human when its
+    # policy says so (reversible, limited actions only).
+    auto_executable: bool = False
 
 
 ACTION_DEFINITIONS = {
@@ -84,6 +87,30 @@ ACTION_DEFINITIONS = {
         requires_approval=True,
         destructive=True,
     ),
+    "agent_block_ip": ActionDefinition(
+        name="agent_block_ip",
+        description="Block an attacker's IP address on a server running the SEER agent, for a limited time.",
+        category="containment",
+        requires_approval=True,
+        destructive=True,
+        auto_executable=True,
+    ),
+    "agent_lock_account": ActionDefinition(
+        name="agent_lock_account",
+        description="Lock a user account on a server running the SEER agent, for a limited time.",
+        category="containment",
+        requires_approval=True,
+        destructive=True,
+        auto_executable=True,
+    ),
+    "agent_end_session": ActionDefinition(
+        name="agent_end_session",
+        description="Disconnect a logged-in user's session on a server running the SEER agent.",
+        category="containment",
+        requires_approval=True,
+        destructive=True,
+        auto_executable=True,
+    ),
     "disable_account": ActionDefinition(
         name="disable_account",
         description="Disable an account through an authorized identity integration.",
@@ -126,6 +153,9 @@ class ActionRegistry:
             )
 
         self._handlers[action_name] = handler
+
+    def is_implemented(self, action_name: str) -> bool:
+        return action_name.strip().lower() in self._handlers
 
     def get_available_actions(self) -> list[dict[str, Any]]:
         """Return available actions and their implementation status."""

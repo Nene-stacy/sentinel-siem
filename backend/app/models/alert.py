@@ -1,6 +1,7 @@
 from datetime import datetime
 
 from sqlalchemy import (
+    JSON,
     DateTime,
     ForeignKey,
     Integer,
@@ -97,6 +98,13 @@ class Alert(Base):
         nullable=False,
         default="OPEN",
     )
+
+    # What the local AI model made of this alert: a short summary, the
+    # likely attack, and what it suggests doing. Stored so the dashboard,
+    # the email and the text message all say the same thing, and so a
+    # recommendation survives the model being unavailable later. Null when
+    # the model is switched off or could not be reached.
+    ai_recommendation: Mapped[dict | None] = mapped_column(JSON, nullable=True)
 
     # When SEER's detection engine triggered this alert.
     detected_at: Mapped[datetime] = mapped_column(

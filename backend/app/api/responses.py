@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
 from app.core.tenant import get_db
@@ -40,7 +40,7 @@ READERS = (ORG_ADMIN, ANALYST, VIEWER)
 def create_response(
     payload: ResponseRequestCreate,
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_roles(WRITERS)),
+    current_user: User = Depends(require_roles(*WRITERS)),
 ):
     """Create a response request initiated by an analyst."""
 
@@ -62,16 +62,29 @@ def create_response(
 def list_responses(
     skip: int = 0,
     limit: int = 50,
+    status_filter: str | None = Query(default=None, alias="status", max_length=30),
+    alert_id: int | None = None,
+    incident_id: int | None = None,
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_roles(READERS)),
+    current_user: User = Depends(require_roles(*READERS)),
 ):
     """List response requests for the authenticated organization."""
 
+    query = db.query(ResponseAction).filter(
+        ResponseAction.tenant_id == current_user.organization_id
+    )
+
+    if status_filter:
+        query = query.filter(ResponseAction.status == status_filter.upper())
+
+    if alert_id is not None:
+        query = query.filter(ResponseAction.alert_id == alert_id)
+
+    if incident_id is not None:
+        query = query.filter(ResponseAction.incident_id == incident_id)
+
     return (
-        db.query(ResponseAction)
-        .filter(
-            ResponseAction.tenant_id == current_user.organization_id
-        )
+        query
         .order_by(ResponseAction.requested_at.desc())
         .offset(max(skip, 0))
         .limit(min(max(limit, 1), 100))
@@ -86,11 +99,11 @@ def decide_response(
     response_id: int,
     payload: ResponseDecisionCreate,
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_roles(WRITERS)),
+    current_user: User = Depends(require_roles(*WRITERS)),
 ):
     """Approve or reject a pending response request."""
 
-    return decide_response_request(
+    response = decide_response_request(
         db=db,
         tenant_id=current_user.organization_id,
         response_action_id=response_id,
@@ -99,6 +112,15 @@ def decide_response(
         comments=payload.comments,
     )
 
+    if response.status == "APPROVED" and payload.execute_now:
+        response = execute_response_request(
+            db=db,
+            tenant_id=current_user.organization_id,
+            response_action_id=response.id,
+        )
+
+    return response
+
 @router.post(
     "/{response_id}/execute",
     response_model=ResponseActionRead,
@@ -106,7 +128,7 @@ def decide_response(
 def execute_response(
     response_id: int,
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_roles(WRITERS)),
+    current_user: User = Depends(require_roles(*WRITERS)),
 ):
     """Execute an approved response request."""
 
@@ -115,3 +137,33 @@ def execute_response(
         tenant_id=current_user.organization_id,
         response_action_id=response_id,
     )
+
+@router.post(
+    "/{response_id}/undo",
+    response_model=ResponseActionRead,
+)
+def undo_response_action(
+    response_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles(*WRITERS)),
+):
+    """Lift an agent block or account lock before it expires on its own."""
+
+    from app.services.agent_commands import undo_response
+
+    response = (
+        db.query(ResponseAction)
+        .filter(
+            ResponseAction.id == response_id,
+            ResponseAction.tenant_id == current_user.organization_id,
+        )
+        .first()
+    )
+
+    if response is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Response request not found.")
+
+    undo_response(db, response, current_user.id)
+    db.refresh(response)
+
+    return response

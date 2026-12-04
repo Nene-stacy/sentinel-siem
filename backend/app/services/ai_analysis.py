@@ -109,8 +109,59 @@ def _build_alert_context(db: Session, alert: Alert) -> dict:
     return context
 
 
-def _request_local_model(context: dict) -> AIAnalysisResult:
-    """Send the alert context to the locally running Ollama model."""
+# SEER is used by organizations with no security team, so the reader runs
+# IT but is not a security specialist, and the useful answer differs
+# completely with severity. On a Low alert the question is "can I ignore
+# this?", and answering it with a list of investigation steps wastes the
+# time of the one person who has none to spare. On a Critical one the
+# question is "what do I do right now?".
+SEVERITY_GUIDANCE = {
+    1: (
+        "This alert is Informational. Say in one or two sentences whether "
+        "it can be ignored and why. Most alerts at this level are routine "
+        "activity. If it can be ignored, recommend no_action and give the "
+        "reason as the rationale. Only suggest looking further if "
+        "something specific in the evidence warrants it, and say what."
+    ),
+    2: (
+        "This alert is Low severity. Say plainly whether it can be ignored "
+        "and why. Alerts at this level are usually normal activity or a "
+        "single failure that means nothing on its own. If it can be "
+        "ignored, recommend no_action and put the reason in the rationale. "
+        "Name the one thing that would change your mind."
+    ),
+    3: (
+        "This alert is Medium severity. Say what it probably is, then what "
+        "to check and in what order, keeping it to a few minutes of one "
+        "person's time. If the evidence does not justify more than a "
+        "glance, say so and recommend no_action."
+    ),
+    4: (
+        "This alert is High severity. Say what appears to be happening and "
+        "what to do now, most urgent first. Name what to preserve as "
+        "evidence before anything is changed. Be concrete about hosts, "
+        "accounts and addresses that appear in the evidence."
+    ),
+    5: (
+        "This alert is Critical. Lead with the single most urgent action. "
+        "Say what to do now, what to preserve as evidence, and what to "
+        "check afterwards to confirm the activity has stopped. Assume the "
+        "reader is acting on this immediately and is not a specialist."
+    ),
+}
+
+
+def _request_local_model(
+    context: dict,
+    severity: int | None = None,
+) -> AIAnalysisResult:
+    """
+    Send the alert context to the locally running Ollama model.
+
+    The severity decides what kind of answer is asked for, so a Low alert
+    comes back with "you can ignore this, because..." rather than a list
+    of steps nobody needs to take.
+    """
 
     system_prompt = """
 You are SEER, a cybersecurity investigation assistant.
@@ -130,8 +181,24 @@ Important rules:
 9. You may recommend response actions, but you cannot execute them.
 10. Recommend human approval for disruptive actions.
 
+Who you are writing for:
+
+11. The reader runs the organization's IT but is not a security
+    specialist, and may be the only person available.
+12. Avoid jargon. If a technical term is unavoidable, explain it in the
+    same sentence.
+13. Say what something means for this organization, not what it means in
+    general.
+14. It is more useful to say "this can be ignored, because X" than to
+    list steps that are not worth taking.
+
 Return only the requested structured JSON response.
 """
+
+    guidance = SEVERITY_GUIDANCE.get(int(severity or 0))
+
+    if guidance:
+        system_prompt += f"\nFor this alert in particular:\n\n{guidance}\n"
 
     user_prompt = (
         "Analyze the following security alert context.\n"
@@ -234,7 +301,7 @@ def analyze_alert(
 
     context = _build_alert_context(db, alert)
 
-    analysis = _request_local_model(context)
+    analysis = _request_local_model(context, alert.severity)
 
     analyzed_at = datetime.now(timezone.utc)
 
@@ -276,7 +343,7 @@ def get_automated_response_recommendation(
 
     try:
         context = _build_alert_context(db, alert)
-        return _request_local_model(context)
+        return _request_local_model(context, alert.severity)
 
     except Exception:
         import logging

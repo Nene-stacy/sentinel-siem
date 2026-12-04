@@ -4,7 +4,31 @@
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>frontend</title>
+    <title>SEER</title>
+
+    <!-- Colours the browser's own chrome on phones. Kept in step with the
+         theme by lib/theme.ts; the value here is only the starting one. -->
+    <meta name="theme-color" content="#0d1219" />
+
+    <script>
+      // Runs before any stylesheet paints. Kept inline and tiny on
+      // purpose: a separate file would load too late to avoid a flash.
+      try {
+        var saved = localStorage.getItem("seer-theme");
+        var theme =
+          saved === "light" || saved === "dark"
+            ? saved
+            : window.matchMedia("(prefers-color-scheme: light)").matches
+              ? "light"
+              : "dark";
+        document.documentElement.dataset.theme = theme;
+        document
+          .querySelector('meta[name="theme-color"]')
+          .setAttribute("content", theme === "light" ? "#f0f1f3" : "#0d1219");
+      } catch (e) {
+        document.documentElement.dataset.theme = "dark";
+      }
+    </script>
   </head>
   <body>
     <div id="root"></div>

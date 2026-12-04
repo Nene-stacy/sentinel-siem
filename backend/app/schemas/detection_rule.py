@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field
 DetectionRuleType = Literal[
     "repeated_failed_logins",
     "failed_logins_followed_by_success",
+    "port_scan",
 ]
 
 
