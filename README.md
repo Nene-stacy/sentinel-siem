@@ -1,6 +1,6 @@
 # SEER
 
-**An open-source virtual security operations centre for organizations that have no security team.**
+**An open-source virtual security operations centre(SOC) for organizations that have no security team.**
 
 SEER watches your systems for attacks, responds safely, and finds
 vulnerabilities in your networks, servers, web applications, APIs and source
@@ -9,11 +9,11 @@ self-hosted, so your logs and scan results stay with you.
 
 > Built so that an organization without a security team can handle security as
 > though it had one.
+> It's target is small and medium size organizations/companies, Open source org, etc.
 
 ## What it does
 
-| | |
-|---|---|
+
 | **Watch (SIEM)** | Collects logs from Linux and Windows servers, firewalls, web servers, email platforms and the SEER agent. Detects brute force, suspicious logins, port scans, phishing, malware signals and network attacks. Groups related alerts into one incident. |
 | **Respond (SOAR)** | Investigates, enriches, notifies, and, with approval, contains: block an IP, lock an account, end a session. Actions are limited, reversible, approved where destructive, and audited. |
 | **Find weaknesses** | Scans networks, servers, web apps, APIs and code on its own. No Nessus, Qualys or paid scanner required. |
