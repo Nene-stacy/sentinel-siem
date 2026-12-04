@@ -79,8 +79,17 @@ def test_environment(db_session):
 
 
 @pytest.fixture
-def client(db_session, test_environment):
+def client(db_session, test_environment, monkeypatch):
     """Override authentication and the database for API tests."""
+
+    # Post-ingest automation opens its own sessions on the test DB.
+    from app.services import automated_response
+
+    monkeypatch.setattr(
+        automated_response,
+        "automation_session_factory",
+        sessionmaker(bind=db_session.get_bind()),
+    )
 
     acting_user = {"user": test_environment["admin"]}
 

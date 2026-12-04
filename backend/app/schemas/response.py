@@ -16,6 +16,8 @@ class ResponseDecisionCreate(BaseModel):
 
     decision: Literal["APPROVED", "REJECTED"]
     comments: str | None = Field(default=None, max_length=2000)
+    # Approving a containment action normally means "do it now".
+    execute_now: bool = True
 
 class ResponseActionRead(BaseModel):
     """Response information returned to the API consumer."""

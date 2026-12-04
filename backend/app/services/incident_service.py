@@ -9,7 +9,8 @@ from app.models.incident import Incident
 from app.models.incident_alert import IncidentAlert
 from app.models.user import User
 from app.services.audit import record_audit
-from typing import Protocol
+from app.services.soar.actors import SystemActor
+
 ALLOWED_TRANSITIONS = {
     "OPEN": {
         "INVESTIGATING",

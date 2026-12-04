@@ -80,7 +80,8 @@ class Incident(Base):
     )
 
     # Keep track of who originally created the incident.
-    created_by: Mapped[int] = mapped_column(
+    # NULL means SEER created it through an automated response.
+    created_by: Mapped[int | None] = mapped_column(
         ForeignKey("users.id"),
         nullable=True,
     )

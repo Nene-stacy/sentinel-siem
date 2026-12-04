@@ -42,7 +42,8 @@ def verify_password(
 def create_access_token(
     user_id: int,
     organization_id: int,
-    role: str
+    role: str,
+    token_version: int = 0,
 ) -> str:
 
     expire = datetime.now(timezone.utc) + timedelta(
@@ -53,7 +54,11 @@ def create_access_token(
         "sub": str(user_id),
         "organization_id": organization_id,
         "role": role,
-        "exp": expire
+        # Raising the user's token_version invalidates every token issued
+        # before it, which is how a password reset or a deactivation ends
+        # sessions that are already open.
+        "tv": token_version,
+        "exp": expire,
     }
 
     return jwt.encode(
@@ -69,3 +74,41 @@ def decode_access_token(token: str) -> dict:
         SECRET_KEY,
         algorithms=[ALGORITHM]
     )
+
+# How long someone has to type the code from their phone. Short, because
+# this token stands between a correct password and a session.
+TWO_FACTOR_CHALLENGE_MINUTES = 5
+
+
+def create_two_factor_challenge(user_id: int, token_version: int = 0) -> str:
+    """
+    A short-lived token saying "this password was correct".
+
+    Marked with its own purpose so it can never be presented as an access
+    token: anything checking a session rejects it, and the second step
+    accepts nothing else.
+    """
+
+    payload = {
+        "sub": str(user_id),
+        "purpose": "two_factor",
+        "tv": token_version,
+        "exp": datetime.now(timezone.utc)
+        + timedelta(minutes=TWO_FACTOR_CHALLENGE_MINUTES),
+    }
+
+    return jwt.encode(payload, SECRET_KEY, algorithm=ALGORITHM)
+
+
+def decode_two_factor_challenge(token: str) -> dict | None:
+    """The claims of a valid challenge, or None."""
+
+    try:
+        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
+    except jwt.PyJWTError:
+        return None
+
+    if payload.get("purpose") != "two_factor":
+        return None
+
+    return payload

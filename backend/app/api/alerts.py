@@ -108,3 +108,45 @@ def list_alerts(
         .limit(limit)
         .all()
     )
+
+@router.post("/{alert_id}/explain", response_model=AlertResponse)
+def explain_alert(
+    alert_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_roles(ORG_ADMIN, ANALYST)),
+):
+    """
+    Ask the local model to read this alert now.
+
+    Every alert is read automatically when it is raised, so this is for
+    the cases where that could not happen: the model was not running, or
+    it timed out. It is also how someone gets a fresh reading after the
+    alert has gathered more events.
+    """
+
+    alert = (
+        db.query(Alert)
+        .filter(Alert.id == alert_id, Alert.tenant_id == user.organization_id)
+        .first()
+    )
+
+    if alert is None:
+        raise HTTPException(404, "Alert not found.")
+
+    from app.services.automated_response import _store_ai_reading
+
+    # Clear the stored reading so a fresh one is taken rather than the
+    # existing one being handed straight back.
+    alert.ai_recommendation = None
+    _store_ai_reading(db, alert)
+
+    if alert.ai_recommendation is None:
+        raise HTTPException(
+            503,
+            "SEER's AI model could not be reached. Check that Ollama is "
+            "running and that AI_ENABLED is on.",
+        )
+
+    db.refresh(alert)
+
+    return alert

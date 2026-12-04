@@ -50,9 +50,10 @@ class IncidentAlert(Base):
         index=True,
     )
 
-    added_by_user_id: Mapped[int] = mapped_column(
+    # NULL when SEER attached the alert automatically.
+    added_by_user_id: Mapped[int | None] = mapped_column(
         ForeignKey("users.id"),
-        nullable=False,
+        nullable=True,
     )
 
     added_at: Mapped[datetime] = mapped_column(

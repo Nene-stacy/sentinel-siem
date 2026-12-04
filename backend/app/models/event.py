@@ -9,6 +9,7 @@ from sqlalchemy import (
     String,
     Text,
     JSON,
+    UniqueConstraint,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -18,14 +19,26 @@ from app.core.database import Base
 class Event(Base):
     __tablename__ = "events"
 
+    # Replay protection: the same delivered record is stored once
+    # per organization. NULL fingerprints (legacy rows) are allowed.
+    __table_args__ = (
+        UniqueConstraint(
+            "tenant_id",
+            "ingest_fingerprint",
+            name="uq_events_tenant_ingest_fingerprint",
+        ),
+    )
+
     id: Mapped[int] = mapped_column(
         primary_key=True,
         autoincrement=True,
     )
 
+    # Every event belongs to exactly one organization.
     tenant_id: Mapped[int] = mapped_column(
         ForeignKey("organizations.id"),
-        nullable=True,
+        nullable=False,
+        index=True,
     )
 
     # Core event information
@@ -193,4 +206,17 @@ class Event(Base):
     event_metadata: Mapped[dict[str, Any] | None] = mapped_column(
         JSON,
         nullable=True,
+    )
+
+    # SHA-256 of the delivered record, set by the ingestion pipeline.
+    ingest_fingerprint: Mapped[str | None] = mapped_column(
+        String(64),
+        nullable=True,
+    )
+
+    # The registered device or tool that delivered this event, if any.
+    data_source_id: Mapped[int | None] = mapped_column(
+        ForeignKey("data_sources.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
     )

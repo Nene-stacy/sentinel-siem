@@ -64,6 +64,15 @@ class IntegrationConfig(Base):
         nullable=True,
     )
 
+    # Self-hosted Wazuh managers often use self-signed certificates.
+    # Disable verification only for lab environments.
+    verify_tls: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=True,
+        server_default="true",
+    )
+
     is_active: Mapped[bool] = mapped_column(
         Boolean,
         nullable=False,

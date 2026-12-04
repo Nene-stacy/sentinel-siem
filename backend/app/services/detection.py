@@ -15,6 +15,13 @@ from app.services.automated_response import (
 
 DEFAULT_RULE_NAME = "repeated_failed_logins"
 CORRELATION_RULE_NAME = "failed_logins_followed_by_success"
+PORT_SCAN_RULE_NAME = "port_scan"
+
+PORT_SCAN_EVENT_TYPES = (
+    "firewall_deny",
+    "firewall_allow",
+    "network_connection",
+)
 
 DEFAULT_THRESHOLD = 5
 DEFAULT_WINDOW_MINUTES = 5
@@ -424,6 +431,133 @@ def detect_failed_logins_followed_by_success(
     return generated_alerts
 
 
+def detect_port_scan(
+    db: Session,
+    tenant_id: int,
+    threshold: int = 20,
+    window_minutes: int = 5,
+    now: datetime | None = None,
+    severity: int = 4,
+    rule_name: str = PORT_SCAN_RULE_NAME,
+    rule_id: int | None = None,
+) -> list[Alert]:
+    """
+    Detect one source IP touching many distinct ports in a window.
+
+    Uses firewall and network connection events from any source.
+    While a scan alert for an IP is open, further scanning updates
+    that alert instead of creating new ones.
+    """
+
+    if threshold < 2:
+        raise ValueError("threshold must be at least 2")
+
+    current_time = _as_utc(now or datetime.now(timezone.utc))
+    cutoff_time = current_time - timedelta(minutes=window_minutes)
+
+    events = (
+        db.query(Event)
+        .filter(
+            Event.tenant_id == tenant_id,
+            Event.event_type.in_(PORT_SCAN_EVENT_TYPES),
+            Event.timestamp >= cutoff_time,
+            Event.timestamp <= current_time,
+            Event.source_ip.isnot(None),
+            Event.destination_port.isnot(None),
+        )
+        .order_by(Event.timestamp.desc(), Event.id.desc())
+        .limit(20000)
+        .all()
+    )
+
+    ports_by_ip: dict[str, set] = defaultdict(set)
+    targets_by_ip: dict[str, set] = defaultdict(set)
+    latest_by_ip: dict[str, Event] = {}
+
+    for event in events:
+        ports_by_ip[event.source_ip].add(event.destination_port)
+
+        if event.destination_ip:
+            targets_by_ip[event.source_ip].add(event.destination_ip)
+
+        latest_by_ip.setdefault(event.source_ip, event)
+
+    generated: list[Alert] = []
+    changed = False
+
+    for source_ip, ports in ports_by_ip.items():
+        if len(ports) < threshold:
+            continue
+
+        key = (
+            f"{PORT_SCAN_RULE_NAME}:{source_ip}"
+            if rule_id is None
+            else f"{PORT_SCAN_RULE_NAME}:rule-{rule_id}:{source_ip}"
+        )
+        latest = latest_by_ip[source_ip]
+
+        active = (
+            db.query(Alert)
+            .filter(
+                Alert.tenant_id == tenant_id,
+                Alert.deduplication_key.like(f"{key}:%"),
+                Alert.status.in_(("OPEN", "ACKNOWLEDGED")),
+            )
+            .first()
+        )
+
+        if active is not None:
+            if active.event_id != latest.id:
+                active.event_id = latest.id
+                changed = True
+            continue
+
+        sample_ports = ", ".join(str(port) for port in sorted(ports)[:25])
+        targets = sorted(targets_by_ip[source_ip])
+
+        alert = Alert(
+            tenant_id=tenant_id,
+            event_id=latest.id,
+            previous_alert_id=None,
+            alert_type="SENTINEL",
+            source="sentinel",
+            source_alert_id=None,
+            deduplication_key=f"{key}:event-{latest.id}",
+            rule_name=rule_name,
+            title=f"Port scan from {source_ip}",
+            description=(
+                f"{source_ip} contacted {len(ports)} distinct ports on "
+                f"{len(targets) or 'unknown'} host(s) within "
+                f"{window_minutes} minutes. Ports: {sample_ports}"
+                f"{' ...' if len(ports) > 25 else ''}. "
+                f"Targets: {', '.join(targets[:10]) or 'unknown'}. "
+                "MITRE ATT&CK T1046."
+            ),
+            severity=severity,
+            status="OPEN",
+            detected_at=current_time,
+        )
+
+        try:
+            with db.begin_nested():
+                db.add(alert)
+                db.flush()
+
+            generated.append(alert)
+            changed = True
+        except IntegrityError:
+            continue
+
+    if changed:
+        db.commit()
+
+        for alert in generated:
+            db.refresh(alert)
+            evaluate_automated_responses(db, alert)
+
+    return generated
+
+
 def detect_configured_rules(
     db: Session,
     tenant_id: int,
@@ -445,17 +579,21 @@ def detect_configured_rules(
         .all()
     )
 
-    # Preserve the legacy default behavior when no rules have been saved.
-    if not rules:
-        return detect_failed_logins(
-            db=db,
-            tenant_id=tenant_id,
-            threshold=DEFAULT_THRESHOLD,
-            window_minutes=DEFAULT_WINDOW_MINUTES,
-            now=now,
-        )
-
     generated_alerts: list[Alert] = []
+
+    # Brute-force detection is on by default. It is replaced only by
+    # the organization's own failed-login rules (enabled or disabled),
+    # so adding an unrelated rule such as port_scan never turns it off.
+    if not any(rule.rule_type == DEFAULT_RULE_NAME for rule in rules):
+        generated_alerts.extend(
+            detect_failed_logins(
+                db=db,
+                tenant_id=tenant_id,
+                threshold=DEFAULT_THRESHOLD,
+                window_minutes=DEFAULT_WINDOW_MINUTES,
+                now=now,
+            )
+        )
 
     for rule in rules:
         if not rule.is_enabled:
@@ -471,6 +609,20 @@ def detect_configured_rules(
                     now=now,
                     rule_name=rule.name,
                     severity=rule.severity,
+                    rule_id=rule.id,
+                )
+            )
+
+        elif rule.rule_type == PORT_SCAN_RULE_NAME:
+            generated_alerts.extend(
+                detect_port_scan(
+                    db=db,
+                    tenant_id=tenant_id,
+                    threshold=max(rule.threshold, 2),
+                    window_minutes=rule.window_minutes,
+                    now=now,
+                    severity=rule.severity,
+                    rule_name=rule.name,
                     rule_id=rule.id,
                 )
             )

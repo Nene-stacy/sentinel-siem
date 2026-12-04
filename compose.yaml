@@ -37,11 +37,18 @@ services:
     environment:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
       SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in the root .env}
+      INTEGRATION_ENCRYPTION_KEY: ${INTEGRATION_ENCRYPTION_KEY:?Set INTEGRATION_ENCRYPTION_KEY in the root .env}
+
+      # SOAR safety: comma-separated IPs/CIDRs SEER must never block
+      # (gateways, DNS, jump hosts, SOC workstations).
+      SEER_PROTECTED_NETWORKS: ${SEER_PROTECTED_NETWORKS:-}
+      SEER_ALLOW_LOOPBACK_INTEGRATIONS: ${SEER_ALLOW_LOOPBACK_INTEGRATIONS:-false}
 
       # Local AI configuration
-      OLLAMA_BASE_URL: http://host.docker.internal:11434
-      OLLAMA_MODEL: qwen3:0.6b
-      AI_ENABLED: "true"
+      SEER_API_WORKERS: ${SEER_API_WORKERS:-1}
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen3:0.6b}
+      AI_ENABLED: ${AI_ENABLED:-true}
       AI_REQUEST_TIMEOUT: "120"
 
     ports:
@@ -55,6 +62,11 @@ services:
   caddy:
     image: caddy:2
     restart: unless-stopped
+    environment:
+      # Addresses Caddy serves, comma-separated. Include the server's IP so
+      # agents can connect without DNS.
+      SEER_ACME_EMAIL: ${SEER_ACME_EMAIL:-}
+      SEER_SITE_ADDRESS: ${SEER_SITE_ADDRESS:-seer.home.arpa}
     ports:
       - "${SEER_BIND_IP:?Set SEER_BIND_IP in root .env}:443:443"
     volumes:
@@ -64,7 +76,29 @@ services:
     depends_on:
       - api
 
+  # Optional: run the AI model inside the stack, so a deployment needs
+  # nothing installed on the host machine. Start it with
+  #   docker compose --profile ai up -d
+  # and set OLLAMA_BASE_URL=http://ollama:11434 in .env.
+  #
+  # Behind a profile because anyone with a GPU machine elsewhere should
+  # point SEER at that instead of running a second copy here.
+  ollama:
+    image: ollama/ollama:latest
+    profiles: ["ai"]
+    restart: unless-stopped
+    environment:
+      # How long a loaded model stays in memory between alerts.
+      OLLAMA_KEEP_ALIVE: ${OLLAMA_KEEP_ALIVE:-30m}
+    volumes:
+      - ollama_models:/root/.ollama
+    # Deliberately not published. Ollama has no authentication, so only
+    # SEER should be able to reach it.
+    expose:
+      - "11434"
+
 volumes:
   seer_postgres_data:
   caddy_data:
   caddy_config:
+  ollama_models:

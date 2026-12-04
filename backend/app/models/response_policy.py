@@ -7,6 +7,7 @@ from sqlalchemy import (
     ForeignKey,
     DateTime,
     UniqueConstraint,
+    JSON,
 )
 from sqlalchemy.sql import func
 
@@ -67,8 +68,17 @@ class ResponsePolicy(Base):
         onupdate=func.now(),
     )
     rule_name = Column(
-        String(150),
+        String(255),
         nullable=False,
         default="*",
         server_default="*",
+    )
+
+    # Default action parameters applied to every request this
+    # policy creates, for example {"agent_ids": ["001"]} or
+    # {"integration_config_id": 2} for block_ip.
+    parameters = Column(
+        JSON,
+        nullable=False,
+        default=dict,
     )

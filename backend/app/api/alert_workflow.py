@@ -117,3 +117,14 @@ def list_investigation_notes(
         .limit(limit)
         .all()
     )
+
+
+@router.get("/{alert_id}", response_model=AlertResponse)
+def get_alert(
+    alert_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles(ORG_ADMIN, ANALYST, VIEWER)),
+):
+    """One alert, only if it belongs to the current organization."""
+
+    return get_organization_alert(db, alert_id, current_user.organization_id)

@@ -8,6 +8,7 @@ from typing import Any
 
 from fastapi import (
     APIRouter,
+    BackgroundTasks,
     Depends,
     Header,
     HTTPException,
@@ -24,8 +25,19 @@ from app.models.user import User
 from app.schemas.integration_credential import (
     IntegrationCredentialCreate,
     IntegrationCredentialCreated,
+    IntegrationCredentialRead,
 )
+from app.models.integration_credential import IntegrationCredential
+from app.services.audit import record_audit
+from app.schemas.alert import AlertResponse
 from app.schemas.wazuh import WazuhAlertPayload
+from app.services.data_sources import (
+    get_source_for_credential,
+    record_delivery,
+)
+from app.services.automated_response import (
+    run_automated_responses_in_background,
+)
 from app.services.integration_credentials import (
     create_integration_credential,
     verify_integration_credential,
@@ -298,6 +310,69 @@ def _classify_wazuh_event(
     return "wazuh_alert"
 
 
+@router.get(
+    "/credentials",
+    response_model=list[IntegrationCredentialRead],
+)
+def list_credentials(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles(ORG_ADMIN)),
+):
+    """List this organization's ingestion keys (never the keys themselves)."""
+
+    return (
+        db.query(IntegrationCredential)
+        .filter(
+            IntegrationCredential.organization_id
+            == current_user.organization_id
+        )
+        .order_by(IntegrationCredential.created_at.desc())
+        .all()
+    )
+
+
+@router.post(
+    "/credentials/{credential_id}/revoke",
+    response_model=IntegrationCredentialRead,
+)
+def revoke_credential(
+    credential_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles(ORG_ADMIN)),
+):
+    """Stop a key from sending data. This cannot be undone."""
+
+    credential = (
+        db.query(IntegrationCredential)
+        .filter(
+            IntegrationCredential.id == credential_id,
+            IntegrationCredential.organization_id
+            == current_user.organization_id,
+        )
+        .first()
+    )
+
+    if credential is None:
+        raise HTTPException(status_code=404, detail="Credential not found")
+
+    credential.is_active = False
+
+    record_audit(
+        db=db,
+        tenant_id=current_user.organization_id,
+        actor_user_id=current_user.id,
+        action="INTEGRATION_CREDENTIAL_REVOKED",
+        target_type="integration_credential",
+        target_id=str(credential.id),
+        details={"name": credential.name, "provider": credential.provider},
+    )
+
+    db.commit()
+    db.refresh(credential)
+
+    return credential
+
+
 # ---------------------------------------------------------
 # WAZUH ALERT INGESTION
 # ---------------------------------------------------------
@@ -305,10 +380,12 @@ def _classify_wazuh_event(
 
 @router.post(
     "/wazuh/alerts",
-    status_code=status.HTTP_201_CREATED,
+    response_model=AlertResponse,
+    status_code=status.HTTP_200_OK,
 )
 def ingest_wazuh_alert(
     payload: WazuhAlertPayload,
+    background_tasks: BackgroundTasks,
     x_seer_api_key: str | None = Header(
         default=None,
         alias="X-SEER-API-Key",
@@ -549,8 +626,12 @@ def ingest_wazuh_alert(
         "rule_groups": rule_groups,
     }
 
+    # The registered Wazuh manager, if this key belongs to one.
+    registered_source = get_source_for_credential(db, credential.id)
+
     # 13. Create the normalized SEER event.
     event = Event(
+        data_source_id=registered_source.id if registered_source else None,
         tenant_id=organization_id,
         timestamp=detected_at,
         source="wazuh",
@@ -684,6 +765,23 @@ def ingest_wazuh_alert(
         event.id,
         organization_id,
         event_type,
+    )
+
+    # Update the device registry's health for this Wazuh manager.
+    record_delivery(
+        db,
+        credential.id,
+        1,
+        f"{event_type} · {payload.rule.description}"[:500],
+    )
+
+    # 15. Evaluate the organization's response policies after the
+    # response is sent, so Wazuh is never kept waiting on the AI
+    # model or an external containment provider.
+    background_tasks.add_task(
+        run_automated_responses_in_background,
+        alert.id,
+        organization_id,
     )
 
     return alert

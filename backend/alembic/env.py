@@ -20,6 +20,15 @@ from app.models.integration_config import IntegrationConfig
 from app.models.response_action import ResponseAction
 from app.models.response_approval import ResponseApproval
 from app.models.response_policy import ResponsePolicy
+from app.models.data_source import DataSource
+from app.models.agent_command import AgentCommand  # noqa: F401
+from app.models.playbook import Playbook, PlaybookRun  # noqa: F401
+from app.models.notification import (  # noqa: F401
+    NotificationDelivery,
+    NotificationRecipient,
+)
+from app.models.account_token import AccountToken  # noqa: F401
+from app.models.login_attempt import LoginAttempt
 target_metadata = Base.metadata
 
 load_dotenv()

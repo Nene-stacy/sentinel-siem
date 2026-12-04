@@ -1,5 +1,5 @@
 
-import { useMemo, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useState, type FormEvent } from "react";
 import {
   Activity,
   AlertCircle,
@@ -9,16 +9,18 @@ import {
   CheckCircle2,
   ChevronDown,
   Clock3,
+  FileBarChart,
   FileSearch,
   LayoutDashboard,
   LogOut,
   Menu,
   RefreshCw,
-  Search,
   Settings,
+  ListOrdered,
   Shield,
   ShieldAlert,
   ShieldCheck,
+  ScanSearch,
   Users,
   Workflow,
   X,
@@ -32,6 +34,23 @@ import {
   type User,
 } from "./lib/api";
 
+import AlertsPage from "./pages/Alerts";
+import DataSourcesPage from "./pages/DataSources";
+import EventsPage from "./pages/Events";
+import IncidentsPage from "./pages/Incidents";
+import InvestigationsPage from "./pages/Investigations";
+import ResponseManagementPage from "./pages/ResponseManagement";
+import SetPassword from "./components/SetPassword";
+import ThemeToggle from "./components/ThemeToggle";
+import { printInLightTheme } from "./lib/theme";
+import PlaybooksPage from "./pages/Playbooks";
+import ReportsPage from "./pages/Reports";
+import VulnerabilitiesPage from "./pages/Vulnerabilities";
+import ResponsePoliciesPage from "./pages/ResponsePolicies";
+import SettingsPage from "./pages/Settings";
+import UsersPage from "./pages/Users";
+import { soc } from "./lib/soc";
+
 import "./App.css";
 
 type Page =
@@ -42,7 +61,10 @@ type Page =
   | "Investigations"
   | "Response Management"
   | "Response Policies"
-  | "Integrations"
+  | "Playbooks"
+  | "Reports"
+  | "Vulnerability Scanner"
+  | "Data Sources"
   | "Users & Organizations"
   | "Settings";
 
@@ -62,12 +84,23 @@ const navigation = [
       { name: "Investigations", icon: FileSearch },
       { name: "Response Management", icon: Workflow },
       { name: "Response Policies", icon: ShieldCheck },
+      { name: "Playbooks", icon: ListOrdered },
+      { name: "Reports", icon: FileBarChart },
+    ],
+  },
+  {
+    // Its own section: everything above is about an attack that is
+    // already happening, and this is about the weaknesses that let one
+    // in. Governance and compliance will join it here.
+    heading: "VULNERABILITY MANAGEMENT",
+    items: [
+      { name: "Vulnerability Scanner", icon: ScanSearch },
     ],
   },
   {
     heading: "ADMINISTRATION",
     items: [
-      { name: "Integrations", icon: Network },
+      { name: "Data Sources", icon: Network },
       { name: "Users & Organizations", icon: Users },
       { name: "Settings", icon: Settings },
     ],
@@ -82,7 +115,14 @@ const pageDescriptions: Record<Page, string> = {
   Investigations: "Examine suspicious activity and investigation findings.",
   "Response Management": "Review, approve and execute response actions.",
   "Response Policies": "Manage your organization's automated response policies.",
-  Integrations: "Connect security tools and external data sources.",
+  Playbooks:
+    "Several response actions in order, then a check on whether the attack stopped.",
+  "Vulnerability Scanner":
+    "What is weak across your web apps, servers and network, ordered by what actually puts you at risk.",
+  Reports:
+    "What happened over a period, ready to read, print or hand to someone else.",
+  "Data Sources":
+    "Connect the servers, endpoints, firewalls, web apps and email systems SEER monitors.",
   "Users & Organizations": "Manage users and organization access.",
   Settings: "Configure your SEER environment.",
 };
@@ -115,10 +155,26 @@ export default function App() {
   const [loading, setLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
-  const [alertSearch, setAlertSearch] = useState("");
-  const [severityFilter, setSeverityFilter] = useState("All");
-  const [statusFilter, setStatusFilter] = useState("All");
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [organizationName, setOrganizationName] = useState("");
+  const [pendingApprovals, setPendingApprovals] = useState(0);
+  // Bumped on every menu click, so clicking the current page reloads it.
+  const [pageKey, setPageKey] = useState(0);
+
+  const canWrite = user?.role === "ORG_ADMIN" || user?.role === "ANALYST";
+  const isAdmin = user?.role === "ORG_ADMIN";
+  const updatePending = useCallback((count: number) => setPendingApprovals(count), []);
+
+  // Organization name and pending approvals for the sidebar.
+  useEffect(() => {
+    if (!user) return;
+
+    soc.organization().then((org) => setOrganizationName(org.name)).catch(() => undefined);
+    soc
+      .responses({ status: "PENDING_APPROVAL" })
+      .then((rows) => setPendingApprovals(rows.length))
+      .catch(() => undefined);
+  }, [user]);
 
   async function loadAlerts() {
     setRefreshing(true);
@@ -136,6 +192,47 @@ export default function App() {
     }
   }
 
+  // An invitation or reset link opens SEER at /accept-invite?token=... or
+  // /reset-password?token=... . Read once at start-up: there is no router,
+  // and these are the only paths that mean anything before signing in.
+  const [linkScreen, setLinkScreen] = useState(() => {
+    const path = window.location.pathname.replace(/\/+$/, "");
+    const token = new URLSearchParams(window.location.search).get("token") ?? "";
+
+    if (!token) return null;
+    if (path.endsWith("/accept-invite")) return { mode: "invite" as const, token };
+    if (path.endsWith("/reset-password")) return { mode: "reset" as const, token };
+
+    return null;
+  });
+
+  const [resetSent, setResetSent] = useState(false);
+  const [challenge, setChallenge] = useState("");
+  const [twoFactorCode, setTwoFactorCode] = useState("");
+  const [notice, setNotice] = useState("");
+
+  // Anything printed from SEER comes out on light paper.
+  useEffect(() => printInLightTheme(), []);
+
+  async function requestReset() {
+    setError("");
+
+    if (!username.trim()) {
+      setError("Enter your email address first, then choose 'Forgot your password?'.");
+      return;
+    }
+
+    try {
+      await soc.forgotPassword(username.trim());
+    } catch {
+      // Deliberately ignored. The server answers the same way whether or
+      // not the address exists, and the message below says the same, so
+      // this form cannot be used to find out who has an account.
+    }
+
+    setResetSent(true);
+  }
+
   async function handleLogin(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setLoading(true);
@@ -143,13 +240,16 @@ export default function App() {
 
     try {
       const result = await api.login(username, password);
-      setAccessToken(result.access_token);
 
-      const currentUser = await api.getMe();
-      setUser(currentUser);
+      // An account with an authenticator app gets a challenge rather
+      // than a session: the password was right, nothing more.
+      if (result.two_factor_required && result.challenge) {
+        setChallenge(result.challenge);
+        setLoading(false);
+        return;
+      }
 
-      const results = await api.getAlerts();
-      setAlerts(results);
+      await finishSignIn(result.access_token ?? null);
     } catch (err) {
       setAccessToken(null);
       setUser(null);
@@ -158,6 +258,40 @@ export default function App() {
       setError(
         err instanceof Error ? err.message : "Unable to sign in."
       );
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function finishSignIn(token: string | null) {
+    setAccessToken(token);
+
+    const currentUser = await api.getMe();
+    setUser(currentUser);
+    setAlerts(await api.getAlerts());
+    setChallenge("");
+    setTwoFactorCode("");
+  }
+
+  async function handleTwoFactor(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setLoading(true);
+    setError("");
+
+    try {
+      const result = await api.completeTwoFactorLogin(challenge, twoFactorCode);
+      await finishSignIn(result.access_token ?? null);
+
+      if (typeof result.backup_codes_remaining === "number") {
+        setNotice(
+          `Signed in with a backup code. ${result.backup_codes_remaining} left — ` +
+            "generate new ones from Settings when they run low.",
+        );
+      }
+    } catch (err) {
+      setAccessToken(null);
+      setTwoFactorCode("");
+      setError(err instanceof Error ? err.message : "That code was not accepted.");
     } finally {
       setLoading(false);
     }
@@ -180,28 +314,6 @@ export default function App() {
     (alert) => alert.severity >= 4
   );
 
-  const filteredAlerts = useMemo(() => {
-    return alerts.filter((alert) => {
-      const search = alertSearch.toLowerCase();
-
-      const matchesSearch =
-        !search ||
-        alert.title?.toLowerCase().includes(search) ||
-        alert.source?.toLowerCase().includes(search) ||
-        alert.rule_name?.toLowerCase().includes(search) ||
-        String(alert.id).includes(search);
-
-      const matchesSeverity =
-        severityFilter === "All" ||
-        severityLabel(alert.severity) === severityFilter;
-
-      const matchesStatus =
-        statusFilter === "All" ||
-        alert.status?.toUpperCase() === statusFilter.toUpperCase();
-
-      return matchesSearch && matchesSeverity && matchesStatus;
-    });
-  }, [alerts, alertSearch, severityFilter, statusFilter]);
 
   const severityCounts = [5, 4, 3, 2, 1].map((severity) => ({
     severity,
@@ -209,9 +321,76 @@ export default function App() {
     count: alerts.filter((alert) => alert.severity === severity).length,
   }));
 
+  if (linkScreen) {
+    return (
+      <SetPassword
+        mode={linkScreen.mode}
+        token={linkScreen.token}
+        onDone={() => {
+          // Clear the token from the address bar so a refresh or a shared
+          // screenshot does not carry a used link around.
+          window.history.replaceState({}, "", "/");
+          setLinkScreen(null);
+        }}
+      />
+    );
+  }
+
   if (!user) {
     return (
       <div className="login-screen">
+        <div className="auth-theme-toggle">
+          <ThemeToggle />
+        </div>
+
+        {challenge ? (
+          <form className="login-panel" onSubmit={handleTwoFactor}>
+            <div className="login-brand">
+              <div className="brand-symbol">
+                <Shield size={27} />
+              </div>
+              <div>
+                <h1>SEER</h1>
+                <span>SECURITY OPERATIONS</span>
+              </div>
+            </div>
+
+            <p className="login-intro">
+              Enter the six-digit code from your authenticator app. If you cannot
+              reach your phone, one of your backup codes works instead.
+            </p>
+
+            <label htmlFor="two-factor-code">Code</label>
+            <input
+              id="two-factor-code"
+              value={twoFactorCode}
+              onChange={(event) => setTwoFactorCode(event.target.value)}
+              placeholder="123456"
+              inputMode="numeric"
+              autoComplete="one-time-code"
+              autoFocus
+              required
+            />
+
+            {error && <p className="login-error">{error}</p>}
+
+            <button type="submit" className="primary-button" disabled={loading}>
+              {loading ? "Checking…" : "Continue"}
+            </button>
+
+            <button
+              type="button"
+              className="link-button"
+              onClick={() => {
+                setChallenge("");
+                setTwoFactorCode("");
+                setError("");
+              }}
+            >
+              Start again
+            </button>
+          </form>
+        ) : (
         <form className="login-panel" onSubmit={handleLogin}>
           <div className="login-brand">
             <div className="brand-symbol">
@@ -255,10 +434,22 @@ export default function App() {
             {loading ? "Signing in..." : "Sign in"}
           </button>
 
+          {resetSent ? (
+            <p className="ui-muted">
+              If that address has a SEER account, a reset link is on its way. It
+              expires in an hour.
+            </p>
+          ) : (
+            <button type="button" className="link-button" onClick={() => void requestReset()}>
+              Forgot your password?
+            </button>
+          )}
+
           <p className="login-footer">
             SEER · Security monitoring and response
           </p>
         </form>
+        )}
       </div>
     );
   }
@@ -296,7 +487,7 @@ export default function App() {
             <ShieldCheck size={18} />
           </div>
           <div className="org-details">
-            <strong>Organization</strong>
+            <strong>{organizationName || "Organization"}</strong>
             <span>Security workspace</span>
           </div>
           <ChevronDown size={15} />
@@ -317,14 +508,22 @@ export default function App() {
                     className={`nav-item ${selected ? "nav-item-active" : ""}`}
                     onClick={() => {
                       setActivePage(item.name as Page);
+                      setPageKey((key) => key + 1);
+                      void loadAlerts();
                       setSidebarOpen(false);
                     }}
                   >
                     <Icon size={18} strokeWidth={1.8} />
                     <span>{item.name}</span>
 
-                    {item.name === "Alerts" && alerts.length > 0 && (
-                      <span className="nav-count">{alerts.length}</span>
+                    {item.name === "Alerts" && openAlerts.length > 0 && (
+                      <span className="nav-count">{openAlerts.length}</span>
+                    )}
+
+                    {item.name === "Response Management" && pendingApprovals > 0 && (
+                      <span className="nav-count nav-count-warn" title="Waiting for approval">
+                        {pendingApprovals}
+                      </span>
                     )}
                   </button>
                 );
@@ -370,6 +569,8 @@ export default function App() {
               </div>
             </div>
 
+            <ThemeToggle />
+
             <button
               className="icon-button"
               onClick={handleLogout}
@@ -381,6 +582,16 @@ export default function App() {
         </header>
 
         <div className="page-content">
+          {notice && (
+            <div className="vuln-gap no-print">
+              <AlertTriangle size={15} />
+              <span>{notice}</span>
+              <button type="button" className="link-button" onClick={() => setNotice("")}>
+                Dismiss
+              </button>
+            </div>
+          )}
+
           <div className="page-heading">
             <div>
               <p className="eyebrow">SECURITY OPERATIONS CENTER</p>
@@ -539,65 +750,50 @@ export default function App() {
             </>
           )}
 
+          <div key={pageKey} className="page-body">
           {activePage === "Alerts" && (
-            <section className="panel alerts-panel">
-              <div className="alert-toolbar">
-                <div className="search-box">
-                  <Search size={17} />
-                  <input
-                    value={alertSearch}
-                    onChange={(event) => setAlertSearch(event.target.value)}
-                    placeholder="Search alerts, rules or sources..."
-                  />
-                </div>
-
-                <select
-                  value={severityFilter}
-                  onChange={(event) => setSeverityFilter(event.target.value)}
-                >
-                  <option>All</option>
-                  <option>Critical</option>
-                  <option>High</option>
-                  <option>Medium</option>
-                  <option>Low</option>
-                  <option>Informational</option>
-                </select>
-
-                <select
-                  value={statusFilter}
-                  onChange={(event) => setStatusFilter(event.target.value)}
-                >
-                  <option>All</option>
-                  <option>OPEN</option>
-                  <option>ACKNOWLEDGED</option>
-                  <option>RESOLVED</option>
-                </select>
-              </div>
-
-              <div className="table-info">
-                Showing {filteredAlerts.length} of {alerts.length} alerts
-              </div>
-
-              <AlertTable alerts={filteredAlerts} />
-            </section>
+            <AlertsPage canWrite={canWrite} onChanged={() => void loadAlerts()} />
           )}
 
-          {!["Overview", "Alerts"].includes(activePage) && (
-            <section className="panel module-panel">
-              <div className="module-icon">
-                <Workflow size={27} />
-              </div>
-              <h3>{activePage}</h3>
-              <p>
-                This module is part of the SEER workspace. Its interface will
-                be connected to the corresponding backend functionality next.
-              </p>
-              <div className="module-status">
-                <Clock3 size={15} />
-                Integration pending
-              </div>
-            </section>
+          {activePage === "Incidents" && <IncidentsPage canWrite={canWrite} />}
+
+          {activePage === "Investigations" && (
+            <InvestigationsPage canWrite={canWrite} onChanged={() => void loadAlerts()} />
           )}
+
+          {activePage === "Response Management" && (
+            <ResponseManagementPage
+              canWrite={canWrite}
+              currentUserId={user.id}
+              onPendingCount={updatePending}
+            />
+          )}
+
+          {activePage === "Response Policies" && <ResponsePoliciesPage isAdmin={isAdmin} />}
+          {activePage === "Playbooks" && <PlaybooksPage isAdmin={isAdmin} />}
+          {activePage === "Vulnerability Scanner" && (
+            <VulnerabilitiesPage isAdmin={isAdmin} />
+          )}
+          {activePage === "Reports" && <ReportsPage />}
+
+          {activePage === "Users & Organizations" && (
+            <UsersPage isAdmin={isAdmin} currentUserId={user.id} />
+          )}
+
+          {activePage === "Settings" && <SettingsPage isAdmin={isAdmin} />}
+
+          {activePage === "Events" && <EventsPage />}
+
+          {activePage === "Data Sources" && (
+            <DataSourcesPage
+              isAdmin={user.role === "ORG_ADMIN"}
+              onOpenAlerts={() => {
+                setActivePage("Alerts");
+                void loadAlerts();
+              }}
+            />
+          )}
+          </div>
 
           <footer className="page-footer">
             <span>SEER Security Operations</span>

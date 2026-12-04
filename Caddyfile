@@ -1,4 +1,19 @@
-seer.home.arpa {
-    tls internal
-    reverse_proxy api:8000
+# Addresses SEER answers on. Comma-separated, so one deployment can serve a
+# name and an IP at once: agents on machines with no DNS use the IP, and
+# nothing has to be added to their hosts files.
+{$SEER_SITE_ADDRESS:seer.home.arpa} {
+	# How SEER gets its certificate.
+	#
+	# With SEER_ACME_EMAIL set and a public name in SEER_SITE_ADDRESS that
+	# resolves to this server, Caddy obtains a real certificate from Let's
+	# Encrypt automatically and renews it. Browsers trust it, so nobody on
+	# the team sees a warning and no root certificate has to be installed
+	# on each machine.
+	#
+	# Without that, Caddy issues its own certificate and agents and log
+	# shippers are given the matching root certificate at install time.
+	# That works on a private network and shows a browser warning.
+	tls {$SEER_ACME_EMAIL:internal}
+
+	reverse_proxy api:8000
 }

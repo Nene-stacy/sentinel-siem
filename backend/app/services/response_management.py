@@ -1,5 +1,4 @@
 
-from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 
@@ -10,27 +9,25 @@ from app.models.alert import Alert
 from app.models.incident import Incident
 from app.models.response_action import ResponseAction
 from app.models.response_approval import ResponseApproval
+from app.models.playbook import Playbook
 from app.models.response_policy import ResponsePolicy
 from app.models.user import User
 
 from app.services.audit import record_audit
+from app.services.soar.actors import SystemActor
 from app.services.soar.action_registry import (
     ACTION_DEFINITIONS,
     action_registry,
 )
+from app.services.soar.targets import prepare_action_parameters
 
-
-@dataclass
-class SystemActor:
-    """
-    Represents SEER when an automated response is executed.
-
-    This is an execution context, not a real database user.
-    """
-
-    id: None
-    organization_id: int
-    role: str = "SYSTEM"
+# Importing the handler modules registers every implemented action,
+# wherever Response Management is used (API, scheduler, tests).
+from app.services.soar import agent_actions  # noqa: F401
+from app.services import notifications, playbooks
+from app.services.soar import automated_actions  # noqa: F401
+from app.services.soar import containment_actions  # noqa: F401
+from app.services.soar import investigation  # noqa: F401
 
 
 def create_response_request(
@@ -42,8 +39,16 @@ def create_response_request(
     parameters: dict[str, Any] | None = None,
     requested_by: int | None = None,
     incident_id: int | None = None,
+    policy_id: int | None = None,
+    playbook_id: int | None = None,
+    auto_execute: bool = False,
 ) -> ResponseAction:
-    """Create a human or automated response request."""
+    """
+    Create a human or automated response request.
+
+    Action targets (for example the IP for block_ip) are resolved
+    and validated here, so approvers review the real target.
+    """
 
     source = source.upper()
     action_name = action_name.lower()
@@ -55,6 +60,12 @@ def create_response_request(
 
     if not definition:
         raise HTTPException(400, "Unknown response action.")
+
+    if not action_registry.is_implemented(action_name):
+        raise HTTPException(
+            501,
+            f"The {action_name} action is not implemented yet.",
+        )
 
     if source == "HUMAN" and requested_by is None:
         raise HTTPException(
@@ -105,10 +116,51 @@ def create_response_request(
         if not incident:
             raise HTTPException(404, "Incident not found.")
 
-    # Automated requests must have an enabled matching policy.
+    # An automated request needs something that authorized it: either an
+    # enabled policy for this action, or an enabled playbook that lists it.
     policy = None
+    playbook = None
 
-    if source == "AUTOMATED":
+    if source == "AUTOMATED" and playbook_id is not None:
+        playbook = (
+            db.query(Playbook)
+            .filter(
+                Playbook.id == playbook_id,
+                Playbook.tenant_id == tenant_id,
+                Playbook.enabled.is_(True),
+            )
+            .first()
+        )
+
+        if playbook is None:
+            raise HTTPException(403, "No enabled playbook authorized this action.")
+
+        if int(alert.severity) < playbook.minimum_severity:
+            raise HTTPException(
+                403,
+                "Alert severity does not meet the playbook threshold.",
+            )
+
+    elif source == "AUTOMATED" and policy_id is not None:
+        policy = (
+            db.query(ResponsePolicy)
+            .filter(
+                ResponsePolicy.id == policy_id,
+                ResponsePolicy.tenant_id == tenant_id,
+                ResponsePolicy.action_name == action_name,
+                ResponsePolicy.enabled.is_(True),
+                ResponsePolicy.rule_name.in_(("*", alert.rule_name)),
+            )
+            .first()
+        )
+
+        if policy is None:
+            raise HTTPException(
+                403,
+                "No matching automated response policy is enabled.",
+            )
+
+    elif source == "AUTOMATED":
         # Prefer an exact detection-rule match.
         policy = (
             db.query(ResponsePolicy)
@@ -154,11 +206,36 @@ def create_response_request(
                 "Alert severity does not meet the response policy threshold.",
             )
 
-    # Destructive actions always require human approval.
+    # Policy parameters are defaults; request parameters win.
+    merged_parameters = dict(
+        (policy.parameters or {}) if policy is not None else {}
+    )
+    merged_parameters.update(parameters or {})
+
+    # Raises 422 when the target is missing or unsafe to act on.
+    resolved_parameters = prepare_action_parameters(
+        db,
+        alert,
+        action_name,
+        merged_parameters,
+    )
+
+    # Destructive actions require human approval...
     approval_required = definition.requires_approval
 
-    # Automated actions execute without approval only when
-    # the organization's policy explicitly enables auto-execution.
+    # ...except reversible, limited ones (for example blocking an IP for an
+    # hour through the SEER agent) that an organization has explicitly said
+    # SEER may run by itself, either in the policy for this action or on the
+    # playbook step. Everything else still waits for a person, and the
+    # auto_executable flag means a step can never be set to run unattended
+    # for an action that is not safe to reverse.
+    if source == "AUTOMATED" and definition.auto_executable:
+        if policy is not None and policy.auto_execute:
+            approval_required = False
+
+        if playbook is not None and auto_execute:
+            approval_required = False
+
     if source == "AUTOMATED" and policy is not None:
         if not policy.auto_execute:
             approval_required = True
@@ -176,7 +253,7 @@ def create_response_request(
         action_name=action_name,
         source=source,
         status=initial_status,
-        parameters=parameters or {},
+        parameters=resolved_parameters,
         requested_by=requested_by,
     )
 
@@ -195,12 +272,24 @@ def create_response_request(
             "source": source,
             "alert_id": alert_id,
             "incident_id": incident_id,
+            "policy_id": policy.id if policy is not None else None,
             "status": initial_status,
+            "target": {
+                key: resolved_parameters[key]
+                for key in ("ip", "agent_ids")
+                if key in resolved_parameters
+            },
         },
     )
 
     db.commit()
     db.refresh(response)
+
+    # Tell whoever is listed that SEER is waiting on them. Until someone
+    # answers, the containment does not happen, so a silent pending
+    # request is the same as no response at all.
+    if response.status == "PENDING_APPROVAL":
+        notifications.send_approval_request(db, response)
 
     return response
 
@@ -272,7 +361,7 @@ def decide_response_request(
 
     if decision == "APPROVED":
         response.approved_by = reviewer_id
-        response.approved_at = approval.decided_at
+        response.approved_at = datetime.now(timezone.utc)
 
     record_audit(
         db=db,
@@ -289,6 +378,10 @@ def decide_response_request(
 
     db.commit()
     db.refresh(response)
+
+    # A rejected step ends its playbook, so the run does not keep
+    # waiting for a decision that has already been made.
+    playbooks.on_response_finished(db, response)
 
     return response
 
@@ -380,6 +473,9 @@ def execute_response_request(
                 response.incident_id,
             )
 
+        if response.action_name.startswith("agent_"):
+            action_parameters["response_action_id"] = response.id
+
         result = action_registry.execute(
             action_name=response.action_name,
             db=db,
@@ -397,6 +493,29 @@ def execute_response_request(
             and result.get("incident_id") is not None
         ):
             response.incident_id = result["incident_id"]
+
+        if isinstance(result, dict) and result.get("pending"):
+            # The agent does the work; the response stays EXECUTING until
+            # it reports back (or the command expires).
+            response.execution_result = result
+            response.error_message = None
+
+            record_audit(
+                db=db,
+                tenant_id=tenant_id,
+                actor_user_id=requester.id if requester else None,
+                action="RESPONSE_DISPATCHED",
+                target_type="response_action",
+                target_id=str(response.id),
+                details={
+                    "action_name": response.action_name,
+                    "command_id": result.get("command_id"),
+                    "dry_run": result.get("dry_run"),
+                },
+            )
+            db.commit()
+            db.refresh(response)
+            return response
 
         response.status = "SUCCEEDED"
         response.execution_result = result or {}
@@ -437,5 +556,10 @@ def execute_response_request(
 
     db.commit()
     db.refresh(response)
+
+    # Advance any playbook this response belongs to. A response left
+    # EXECUTING (an agent command still in flight) advances later,
+    # when the agent reports its result.
+    playbooks.on_response_finished(db, response)
 
     return response

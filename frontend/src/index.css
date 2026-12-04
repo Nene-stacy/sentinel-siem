@@ -1,22 +1,505 @@
 @import "tailwindcss";
 
+/* ---------------------------------------------------------------------------
+   Colours.
+
+   Every colour in SEER's stylesheets is one of these, so a theme is a
+   single block of values rather than edits scattered through 3,000 lines.
+
+   The names are the family and a position from darkest to lightest, which
+   is what a mechanical pass could tell. The dark values below are the
+   original ones, so the dark theme is unchanged.
+
+   The light theme flips each colour's lightness and keeps its hue. A dark
+   theme encodes a colour's role in its lightness -- accent text is light,
+   accent surfaces are dark -- so inverting turns pale amber text into
+   dark amber text and a dark amber panel into a pale one, without having
+   to know which was which. Large pale surfaces get less saturation, or
+   they shout.
+
+   The theme is chosen by data-theme on <html>, set before React runs so
+   there is no flash of the wrong one.
+   --------------------------------------------------------------------------- */
+
+:root,
+[data-theme="dark"] {
+/* grey */
+  --grey-1: #2e303a;
+  --grey-2: #9ca3af;
+  /* blue */
+  --blue-1: #0b1117;
+  --blue-2: #0d1219;
+  --blue-3: #0d141c;
+  --blue-4: #0d151c;
+  --blue-5: #071923;
+  --blue-6: #0e1821;
+  --blue-7: #0f1820;
+  --blue-8: #101922;
+  --blue-9: #111821;
+  --blue-10: #101a23;
+  --blue-11: #16171d;
+  --blue-12: #111b25;
+  --blue-13: #121c25;
+  --blue-14: #141f29;
+  --blue-15: #151e29;
+  --blue-16: #16222c;
+  --blue-17: #17212c;
+  --blue-18: #17232e;
+  --blue-19: #18242f;
+  --blue-20: #1f2028;
+  --blue-21: #192732;
+  --blue-22: #192733;
+  --blue-23: #1b2734;
+  --blue-24: #1a2a37;
+  --blue-25: #1b3336;
+  --blue-26: #1b3436;
+  --blue-27: #1a2b38;
+  --blue-28: #1c2b37;
+  --blue-29: #1f2d38;
+  --blue-30: #20313e;
+  --blue-31: #22313c;
+  --blue-32: #1d3342;
+  --blue-33: #173449;
+  --blue-34: #1c3444;
+  --blue-35: #193548;
+  --blue-36: #1b3547;
+  --blue-37: #263440;
+  --blue-38: #263441;
+  --blue-39: #263541;
+  --blue-40: #29343e;
+  --blue-41: #263342;
+  --blue-42: #273442;
+  --blue-43: #293946;
+  --blue-44: #2a3946;
+  --blue-45: #2b3a46;
+  --blue-46: #294c4a;
+  --blue-47: #2c3d4a;
+  --blue-48: #28514d;
+  --blue-49: #30404d;
+  --blue-50: #24465c;
+  --blue-51: #26465b;
+  --blue-52: #344653;
+  --blue-53: #354653;
+  --blue-54: #2f5065;
+  --blue-55: #3d4b57;
+  --blue-56: #28536e;
+  --blue-57: #31536a;
+  --blue-58: #3d5566;
+  --blue-59: #4b6577;
+  --blue-60: #526174;
+  --blue-61: #526575;
+  --blue-62: #4b7891;
+  --blue-63: #637887;
+  --blue-64: #657b8a;
+  --blue-65: #6e8290;
+  --blue-66: #6f8494;
+  --blue-67: #718493;
+  --blue-68: #718593;
+  --blue-69: #728592;
+  --blue-70: #718195;
+  --blue-71: #728594;
+  --blue-72: #77889a;
+  --blue-73: #778b9a;
+  --blue-74: #7d909e;
+  --blue-75: #7f93a1;
+  --blue-76: #7e91a4;
+  --blue-77: #8190a2;
+  --blue-78: #8193a2;
+  --blue-79: #8194a2;
+  --blue-80: #8195a3;
+  --blue-81: #8294a2;
+  --blue-82: #8092a5;
+  --blue-83: #8294a3;
+  --blue-84: #8295a5;
+  --blue-85: #8493a4;
+  --blue-86: #8299a8;
+  --blue-87: #8497a6;
+  --blue-88: #8499a8;
+  --blue-89: #8799a7;
+  --blue-90: #8998a9;
+  --blue-91: #8b95a7;
+  --blue-92: #65a8d0;
+  --blue-93: #8b9eac;
+  --blue-94: #8da0ad;
+  --blue-95: #8fa1ae;
+  --blue-96: #55b5e9;
+  --blue-97: #91a2af;
+  --blue-98: #91a3b0;
+  --blue-99: #8fa4b3;
+  --blue-100: #94a7b5;
+  --blue-101: #63b7e7;
+  --blue-102: #65b8e7;
+  --blue-103: #67b9e7;
+  --blue-104: #9aabb9;
+  --blue-105: #9aabba;
+  --blue-106: #9baaba;
+  --blue-107: #76b9e0;
+  --blue-108: #9db0bc;
+  --blue-109: #9eacbb;
+  --blue-110: #71c1eb;
+  --blue-111: #a2b3bf;
+  --blue-112: #82bce0;
+  --blue-113: #79c3eb;
+  --blue-114: #a5b4c0;
+  --blue-115: #a9b8c2;
+  --blue-116: #a9b8c3;
+  --blue-117: #80c8ed;
+  --blue-118: #a9b7c7;
+  --blue-119: #8dc5e9;
+  --blue-120: #b1c0ca;
+  --blue-121: #8dcdf1;
+  --blue-122: #91d2f3;
+  --blue-123: #b6c5cf;
+  --blue-124: #b5c4d3;
+  --blue-125: #b7c7d2;
+  --blue-126: #bdcbd4;
+  --blue-127: #c3d0d9;
+  --blue-128: #c7d2dc;
+  --blue-129: #c9d5de;
+  --blue-130: #c9d7e1;
+  --blue-131: #cbd7df;
+  --blue-132: #b5dcf5;
+  --blue-133: #b5dff5;
+  --blue-134: #b3e2fa;
+  --blue-135: #b5e2f8;
+  --blue-136: #b8e1f7;
+  --blue-137: #dbe5ec;
+  --blue-138: #dbe5ed;
+  --blue-139: #dce3ec;
+  --blue-140: #dce5ec;
+  --blue-141: #dce5ed;
+  --blue-142: #e1eaf0;
+  --blue-143: #e4ebf1;
+  --blue-144: #e3edf3;
+  --blue-145: #e5ebf2;
+  --blue-146: #e6edf2;
+  --blue-147: #e6edf3;
+  --blue-148: #e7eef3;
+  --blue-149: #e7edf4;
+  --blue-150: #e9f2f8;
+  --blue-151: #edf2f7;
+  --blue-152: #edf3f7;
+  --blue-153: #eef3f6;
+  --blue-154: #e9f6fd;
+  --blue-155: #eff4f8;
+  --blue-156: #eef5fa;
+  --blue-157: #f0f4f8;
+  --blue-158: #f3f4f6;
+  --blue-159: #f1f5f9;
+  --blue-160: #f3f7fa;
+  /* green */
+  --green-1: #16302a;
+  --green-2: #1c382f;
+  --green-3: #1e3a2c;
+  --green-4: #2c4a3d;
+  --green-5: #2b5545;
+  --green-6: #2f5a44;
+  --green-7: #315c49;
+  --green-8: #2fb67c;
+  --green-9: #39bd87;
+  --green-10: #55b7a5;
+  --green-11: #75b8ab;
+  --green-12: #79d4aa;
+  --green-13: #86cfa3;
+  --green-14: #8fdcb7;
+  --green-15: #9fe0bd;
+  --green-16: #a9d9c2;
+  --green-17: #b5d9c7;
+  --green-18: #e8f5f2;
+  /* amber */
+  --amber-1: #2b2210;
+  --amber-2: #393421;
+  --amber-3: #382b23;
+  --amber-4: #393322;
+  --amber-5: #3b3021;
+  --amber-6: #554a2d;
+  --amber-7: #5c5230;
+  --amber-8: #5b4332;
+  --amber-9: #d9bc67;
+  --amber-10: #e49a60;
+  --amber-11: #d7b977;
+  --amber-12: #e8bd73;
+  --amber-13: #e8a775;
+  --amber-14: #e1c77e;
+  --amber-15: #e3c27e;
+  --amber-16: #d9ccb0;
+  /* red */
+  --red-1: #39252a;
+  --red-2: #3c2224;
+  --red-3: #3c2529;
+  --red-4: #3d2529;
+  --red-5: #5f3338;
+  --red-6: #62363c;
+  --red-7: #62373d;
+  --red-8: #e36b6b;
+  --red-9: #ed8989;
+  --red-10: #f08c8c;
+  --red-11: #e59a9a;
+  --red-12: #f0a1a1;
+  /* violet */
+  --violet-1: #c084fc;
+
+  /* Translucent layers cannot be palette entries: the point of them is
+     the colour underneath showing through, so each theme states its own. */
+  --topbar-bg: rgb(13 18 25 / 94%);
+  --scrim: rgba(4, 8, 12, 0.45);
+  --shadow-drawer: -18px 0 40px rgba(0, 0, 0, 0.35);
+  --shadow-modal: 0 24px 60px rgba(0, 0, 0, 0.45);
+
+  /* Shadows read as depth on dark and as dirt on light. */
+  --shadow-strong: 0 18px 40px rgba(0, 0, 0, 0.45);
+  --shadow-soft: 0 10px 24px rgba(0, 0, 0, 0.25);
+  color-scheme: dark;
+}
+
+[data-theme="light"] {
+  /* grey */
+  --grey-1: #f9f9f9;
+  --grey-2: #575e6b;
+  /* blue */
+  --blue-1: #eff1f3;
+  --blue-2: #f0f1f3;
+  --blue-3: #f1f2f4;
+  --blue-4: #f1f2f4;
+  --blue-5: #edf1f3;
+  --blue-6: #f1f3f4;
+  --blue-7: #f2f3f4;
+  --blue-8: #f2f3f5;
+  --blue-9: #f2f3f5;
+  --blue-10: #f2f4f5;
+  --blue-11: #f3f3f4;
+  --blue-12: #f3f4f5;
+  --blue-13: #f3f4f5;
+  --blue-14: #f4f5f6;
+  --blue-15: #f4f5f6;
+  --blue-16: #f4f5f6;
+  --blue-17: #f4f5f6;
+  --blue-18: #f5f6f7;
+  --blue-19: #f5f6f7;
+  --blue-20: #f6f6f6;
+  --blue-21: #f5f6f7;
+  --blue-22: #f6f7f7;
+  --blue-23: #f6f7f8;
+  --blue-24: #f6f7f8;
+  --blue-25: #f6f8f8;
+  --blue-26: #f6f8f8;
+  --blue-27: #f6f7f8;
+  --blue-28: #f6f7f8;
+  --blue-29: #b9c5ce;
+  --blue-30: #f8f8f9;
+  --blue-31: #b9c4cd;
+  --blue-32: #f8f9f9;
+  --blue-33: #f7f9fa;
+  --blue-34: #f8f9f9;
+  --blue-35: #f8f9fa;
+  --blue-36: #f8f9fa;
+  --blue-37: #f9f9fa;
+  --blue-38: #b8c2cb;
+  --blue-39: #b8c3cb;
+  --blue-40: #f9f9fa;
+  --blue-41: #f9f9fa;
+  --blue-42: #b8c1cb;
+  --blue-43: #b7c2cb;
+  --blue-44: #b7c1ca;
+  --blue-45: #b8c2ca;
+  --blue-46: #b5ccca;
+  --blue-47: #b7c1ca;
+  --blue-48: #b3cdca;
+  --blue-49: #b7c0c8;
+  --blue-50: #fbfbfc;
+  --blue-51: #fbfbfc;
+  --blue-52: #b6c0c7;
+  --blue-53: #b6c0c7;
+  --blue-54: #afc0cc;
+  --blue-55: #b6bec4;
+  --blue-56: #abc1cf;
+  --blue-57: #aebfcb;
+  --blue-58: #b2bdc6;
+  --blue-59: #afbac2;
+  --blue-60: #5b6b80;
+  --blue-61: #586c7d;
+  --blue-62: #a8bac4;
+  --blue-63: #596c7a;
+  --blue-64: #596d7a;
+  --blue-65: #5a6a76;
+  --blue-66: #5b6d7a;
+  --blue-67: #5c6c78;
+  --blue-68: #5c6d78;
+  --blue-69: #5c6d78;
+  --blue-70: #5c6a7b;
+  --blue-71: #5b6b77;
+  --blue-72: #5c6b7b;
+  --blue-73: #596b78;
+  --blue-74: #51616d;
+  --blue-75: #4e5f6b;
+  --blue-76: #506171;
+  --blue-77: #525f6f;
+  --blue-78: #505f6c;
+  --blue-79: #50606c;
+  --blue-80: #4f606c;
+  --blue-81: #505f6b;
+  --blue-82: #4f5f70;
+  --blue-83: #51616e;
+  --blue-84: #516271;
+  --blue-85: #525f6f;
+  --blue-86: #4c606e;
+  --blue-87: #50616f;
+  --blue-88: #4e616f;
+  --blue-89: #4f5f6c;
+  --blue-90: #516070;
+  --blue-91: #565f71;
+  --blue-92: #2a668a;
+  --blue-93: #4f616e;
+  --blue-94: #4e606c;
+  --blue-95: #4f606d;
+  --blue-96: #86b8d2;
+  --blue-97: #50616e;
+  --blue-98: #4f616e;
+  --blue-99: #4c6170;
+  --blue-100: #4c606e;
+  --blue-101: #86b5d0;
+  --blue-102: #176591;
+  --blue-103: #17648f;
+  --blue-104: #4e6171;
+  --blue-105: #4d6071;
+  --blue-106: #4f6173;
+  --blue-107: #1f6289;
+  --blue-108: #4b616e;
+  --blue-109: #4e5f70;
+  --blue-110: #156792;
+  --blue-111: #4c616f;
+  --blue-112: #23648d;
+  --blue-113: #15648f;
+  --blue-114: #4b5d6c;
+  --blue-115: #4a5c68;
+  --blue-116: #485a68;
+  --blue-117: #14638c;
+  --blue-118: #445568;
+  --blue-119: #1b5f8b;
+  --blue-120: #415360;
+  --blue-121: #11608c;
+  --blue-122: #0f5f88;
+  --blue-123: #3c4e5b;
+  --blue-124: #37495c;
+  --blue-125: #384c5a;
+  --blue-126: #364853;
+  --blue-127: #31414d;
+  --blue-128: #2d3c49;
+  --blue-129: #2b3b46;
+  --blue-130: #273a47;
+  --blue-131: #2a3a44;
+  --blue-132: #0d4061;
+  --blue-133: #0d4461;
+  --blue-134: #074564;
+  --blue-135: #094562;
+  --blue-136: #0b415e;
+  --blue-137: #1b2932;
+  --blue-138: #192732;
+  --blue-139: #1b2431;
+  --blue-140: #1b2731;
+  --blue-141: #192631;
+  --blue-142: #16232b;
+  --blue-143: #141f27;
+  --blue-144: #122029;
+  --blue-145: #131c26;
+  --blue-146: #131e25;
+  --blue-147: #121c25;
+  --blue-148: #121c24;
+  --blue-149: #101924;
+  --blue-150: #0b1922;
+  --blue-151: #0d141c;
+  --blue-152: #0d161c;
+  --blue-153: #0e161b;
+  --blue-154: #031823;
+  --blue-155: #0b1319;
+  --blue-156: #08131b;
+  --blue-157: #0b1218;
+  --blue-158: #0f1013;
+  --blue-159: #0a1017;
+  --blue-160: #080f14;
+  /* green */
+  --green-1: #f5f7f6;
+  --green-2: #f6f8f8;
+  --green-3: #f7f8f8;
+  --green-4: #b7cac1;
+  --green-5: #b3ccc2;
+  --green-6: #b2cabe;
+  --green-7: #b2cabf;
+  --green-8: #1f7751;
+  --green-9: #9bccb8;
+  --green-10: #2c685d;
+  --green-11: #35685e;
+  --green-12: #226b49;
+  --green-13: #2a6a44;
+  --green-14: #226c48;
+  --green-15: #226b44;
+  --green-16: #2d674b;
+  --green-17: #305d46;
+  --green-18: #0f231e;
+  /* amber */
+  --amber-1: #f3f2ef;
+  --amber-2: #f9f8f7;
+  --amber-3: #f9f8f7;
+  --amber-4: #f9f8f7;
+  --amber-5: #f9f8f7;
+  --amber-6: #cbc4b3;
+  --amber-7: #cac5b2;
+  --amber-8: #c9bcb3;
+  --amber-9: #735d1d;
+  --amber-10: #924e19;
+  --amber-11: #745b22;
+  --amber-12: #7f5815;
+  --amber-13: #8e4b18;
+  --amber-14: #705a1a;
+  --amber-15: #785a1a;
+  --amber-16: #63522f;
+  /* red */
+  --red-1: #f9f8f8;
+  --red-2: #f9f8f8;
+  --red-3: #f9f8f8;
+  --red-4: #f9f8f8;
+  --red-5: #c9b2b4;
+  --red-6: #c8b1b4;
+  --red-7: #c8b2b5;
+  --red-8: #ae2121;
+  --red-9: #901616;
+  --red-10: #8d1212;
+  --red-11: #7c2020;
+  --red-12: #761313;
+  /* violet */
+  --violet-1: #4e0498;
+
+  --topbar-bg: rgb(240 241 243 / 94%);
+  --scrim: rgba(15, 23, 32, 0.38);
+  --shadow-drawer: -18px 0 40px rgba(21, 38, 54, 0.16);
+  --shadow-modal: 0 24px 60px rgba(21, 38, 54, 0.2);
+  --shadow-strong: 0 14px 32px rgba(21, 38, 54, 0.14);
+  --shadow-soft: 0 6px 16px rgba(21, 38, 54, 0.09);
+  color-scheme: light;
+}
+
 :root {
   font-family: Inter, ui-sans-serif, system-ui, -apple-system,
     BlinkMacSystemFont, "Segoe UI", sans-serif;
-  color: #dce3ec;
-  background: #0d1219;
+  color: var(--blue-139);
+  background: var(--blue-2);
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
 
-  --background: #0d1219;
-  --sidebar: #111821;
-  --surface: #151e29;
-  --surface-hover: #1b2734;
-  --border: #273442;
-  --text: #dce3ec;
-  --muted: #8998a9;
-  --accent: #55b7a5;
+  --background: var(--blue-2);
+  --sidebar: var(--blue-9);
+  --surface: var(--blue-15);
+  --surface-hover: var(--blue-23);
+  --border: var(--blue-42);
+  --text: var(--blue-139);
+  --muted: var(--blue-90);
+  --accent: var(--green-10);
+  --text-h: var(--blue-157);
+  --code-bg: var(--blue-20);
+
+  --heading: Inter, "Segoe UI", Arial, sans-serif;
+  --mono: "Cascadia Code", Consolas, ui-monospace, monospace;
 }
 
 * {
@@ -39,18 +522,6 @@ button {
   min-height: 100vh;
 }
 
-.sidebar {
-  position: fixed;
-  inset: 0 auto 0 0;
-  z-index: 10;
-  display: flex;
-  flex-direction: column;
-  width: 252px;
-  padding: 22px 15px 16px;
-  background: var(--sidebar);
-  border-right: 1px solid var(--border);
-}
-
 .brand {
   display: flex;
   align-items: center;
@@ -64,13 +535,13 @@ button {
   height: 38px;
   place-items: center;
   color: var(--accent);
-  background: #1b3436;
-  border: 1px solid #28514d;
+  background: var(--blue-26);
+  border: 1px solid var(--blue-48);
   border-radius: 9px;
 }
 
 .brand-name {
-  color: #f1f5f9;
+  color: var(--blue-159);
   font-size: 19px;
   font-weight: 750;
   letter-spacing: 1.5px;
@@ -90,7 +561,7 @@ button {
   gap: 10px;
   padding: 11px;
   margin-bottom: 27px;
-  background: #17212c;
+  background: var(--blue-17);
   border: 1px solid var(--border);
   border-radius: 7px;
 }
@@ -100,8 +571,8 @@ button {
   width: 32px;
   height: 32px;
   place-items: center;
-  color: #b5c4d3;
-  background: #263342;
+  color: var(--blue-124);
+  background: var(--blue-41);
   border-radius: 6px;
 }
 
@@ -115,7 +586,7 @@ button {
 
 .workspace-label,
 .nav-group-title {
-  color: #718195;
+  color: var(--blue-70);
   font-size: 9px;
   font-weight: 700;
   letter-spacing: 1px;
@@ -123,7 +594,7 @@ button {
 
 .workspace-name {
   overflow: hidden;
-  color: #dce3ec;
+  color: var(--blue-139);
   font-size: 11px;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -158,7 +629,7 @@ button {
   gap: 12px;
   min-height: 39px;
   padding: 0 11px;
-  color: #9baaba;
+  color: var(--blue-106);
   font-size: 12px;
   text-decoration: none;
   border: 1px solid transparent;
@@ -167,14 +638,14 @@ button {
 }
 
 .nav-link:hover {
-  color: #edf2f7;
+  color: var(--blue-151);
   background: var(--surface-hover);
 }
 
 .nav-link-active {
-  color: #e8f5f2;
-  background: #1b3336;
-  border-color: #294c4a;
+  color: var(--green-18);
+  background: var(--blue-25);
+  border-color: var(--blue-46);
 }
 
 .nav-link-active svg {
@@ -195,7 +666,7 @@ button {
 
 .footer-title {
   margin: 0;
-  color: #dce3ec;
+  color: var(--blue-139);
   font-size: 11px;
   font-weight: 600;
 }
@@ -221,7 +692,7 @@ button {
   justify-content: space-between;
   height: 62px;
   padding: 0 32px;
-  background: rgb(13 18 25 / 94%);
+  background: var(--topbar-bg);
   border-bottom: 1px solid var(--border);
   backdrop-filter: blur(12px);
 }
@@ -234,17 +705,17 @@ button {
 }
 
 .breadcrumb {
-  color: #8190a2;
+  color: var(--blue-77);
   font-size: 11px;
   text-transform: capitalize;
 }
 
 .breadcrumb-divider {
-  color: #526174;
+  color: var(--blue-60);
 }
 
 .breadcrumb-current {
-  color: #dce3ec;
+  color: var(--blue-139);
   font-weight: 600;
 }
 
@@ -252,14 +723,14 @@ button {
   display: flex;
   align-items: center;
   gap: 7px;
-  color: #9eacbb;
+  color: var(--blue-109);
   font-size: 10px;
 }
 
 .status-dot {
   width: 7px;
   height: 7px;
-  background: #55b7a5;
+  background: var(--green-10);
   border-radius: 50%;
 }
 
@@ -269,7 +740,7 @@ button {
   width: 34px;
   height: 34px;
   place-items: center;
-  color: #a9b7c7;
+  color: var(--blue-118);
   background: transparent;
   border: 1px solid var(--border);
   border-radius: 6px;
@@ -285,7 +756,7 @@ button {
 
 .profile-placeholder {
   color: var(--accent);
-  background: #1b3436;
+  background: var(--blue-26);
 }
 
 .page-container {
@@ -312,7 +783,7 @@ button {
 
 .page-heading h1 {
   margin: 0;
-  color: #f0f4f8;
+  color: var(--blue-157);
   font-size: 25px;
   font-weight: 650;
   letter-spacing: -0.6px;
@@ -347,24 +818,24 @@ button {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  color: #9baaba;
+  color: var(--blue-106);
   font-size: 11px;
 }
 
 .metric-card-top svg {
-  color: #7e91a4;
+  color: var(--blue-76);
 }
 
 .metric-value {
   margin-top: 15px;
-  color: #e7edf4;
+  color: var(--blue-149);
   font-size: 25px;
   font-weight: 650;
 }
 
 .metric-note {
   margin: 4px 0 0;
-  color: #77889a;
+  color: var(--blue-72);
   font-size: 10px;
 }
 
@@ -388,7 +859,7 @@ button {
 
 .panel-heading h2 {
   margin: 0;
-  color: #e5ebf2;
+  color: var(--blue-145);
   font-size: 13px;
   font-weight: 650;
 }
@@ -400,7 +871,7 @@ button {
 }
 
 .panel-heading > svg {
-  color: #8092a5;
+  color: var(--blue-82);
 }
 
 .empty-state {
@@ -418,15 +889,15 @@ button {
   width: 43px;
   height: 43px;
   place-items: center;
-  color: #75b8ab;
-  background: #1b3436;
-  border: 1px solid #294c4a;
+  color: var(--green-11);
+  background: var(--blue-26);
+  border: 1px solid var(--blue-46);
   border-radius: 9px;
 }
 
 .empty-state h3 {
   margin: 14px 0 6px;
-  color: #dce3ec;
+  color: var(--blue-139);
   font-size: 12px;
   font-weight: 600;
 }
@@ -434,7 +905,7 @@ button {
 .empty-state p {
   max-width: 310px;
   margin: 0;
-  color: #8493a4;
+  color: var(--blue-85);
   font-size: 11px;
   line-height: 1.7;
 }
@@ -444,7 +915,7 @@ button {
   min-height: 225px;
   place-items: center;
   padding: 20px;
-  color: #8493a4;
+  color: var(--blue-85);
   font-size: 11px;
   line-height: 1.7;
   text-align: center;
@@ -454,7 +925,7 @@ button {
   display: grid;
   min-height: 110px;
   place-items: center;
-  color: #8493a4;
+  color: var(--blue-85);
   font-size: 11px;
 }
 
@@ -469,7 +940,7 @@ button {
 
 .coming-soon h2 {
   margin: 16px 0 7px;
-  color: #e5ebf2;
+  color: var(--blue-145);
   font-size: 14px;
 }
 
@@ -490,78 +961,10 @@ button {
   }
 }
 
-@media (max-width: 700px) {
-  .sidebar {
-    position: static;
-    width: 62px;
-    padding: 17px 8px;
-  }
-
-  .brand {
-    justify-content: center;
-    padding: 0 0 22px;
-  }
-
-  .brand > div:last-child,
-  .workspace-switcher,
-  .nav-group-title,
-  .nav-link span,
-  .sidebar-footer {
-    display: none;
-  }
-
-  .nav-link {
-    justify-content: center;
-    padding: 0;
-  }
-
-  .main-panel {
-    margin-left: 0;
-  }
-
-  .topbar {
-    padding: 0 15px;
-  }
-
-  .page-container {
-    padding: 22px 15px;
-  }
-
-  .metric-grid {
-    grid-template-columns: 1fr 1fr;
-    gap: 9px;
-  }
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --text: #9ca3af;
-    --text-h: #f3f4f6;
-    --bg: #16171d;
-    --border: #2e303a;
-    --code-bg: #1f2028;
-    --accent: #c084fc;
-    --accent-bg: rgba(192, 132, 252, 0.15);
-    --accent-border: rgba(192, 132, 252, 0.5);
-    --social-bg: rgba(47, 48, 58, 0.5);
-    --shadow:
-      rgba(0, 0, 0, 0.4) 0 10px 15px -3px, rgba(0, 0, 0, 0.25) 0 4px 6px -2px;
-  }
-
-  #social .button-icon {
-    filter: invert(1) brightness(2);
-  }
-}
-
 #root {
-  width: 1126px;
-  max-width: 100%;
-  margin: 0 auto;
-  text-align: center;
-  border-inline: 1px solid var(--border);
-  min-height: 100svh;
   display: flex;
   flex-direction: column;
+  min-height: 100svh;
   box-sizing: border-box;
 }
 
@@ -598,17 +1001,11 @@ p {
   margin: 0;
 }
 
-code,
-.counter {
+code {
   font-family: var(--mono);
-  display: inline-flex;
   border-radius: 4px;
   color: var(--text-h);
-}
-
-code {
-  font-size: 15px;
-  line-height: 135%;
-  padding: 4px 8px;
+  font-size: 0.92em;
+  padding: 1px 5px;
   background: var(--code-bg);
 }
