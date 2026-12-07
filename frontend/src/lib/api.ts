@@ -263,6 +263,13 @@ export interface VulnScan {
     by_severity?: Record<string, number>;
     examined?: Record<string, unknown>;
   } | null;
+  /** What a scan still RUNNING is doing right now; null once finished. */
+  progress?: {
+    stage: string;
+    label: string;
+    at: number;
+    counts: Record<string, number>;
+  } | null;
 }
 
 export interface ReportType {
@@ -308,6 +315,18 @@ export interface Alert {
   ai_recommendation: AiReading | null;
   detected_at: string;
   created_at: string;
+}
+
+export interface AlertStats {
+  total: number;
+  open: number;
+  acknowledged: number;
+  resolved: number;
+  closed: number;
+  by_status: Record<string, number>;
+  /** Keys "1".."5", always present and zero-filled. */
+  by_severity: Record<string, number>;
+  sources: number;
 }
 
 export interface AiReading {
@@ -528,6 +547,11 @@ export const api = {
 
   getAlerts() {
     return request<Alert[]>("/alerts/");
+  },
+
+  /** True totals counted in the database, for the dashboard metrics. */
+  getAlertStats() {
+    return request<AlertStats>("/alerts/stats");
   },
 
   getIngestionSources() {

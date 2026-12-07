@@ -652,6 +652,10 @@ export default function VulnerabilitiesPage({ isAdmin }: { isAdmin: boolean }) {
   // Targets being assessed right now. Several can run at once: starting one
   // never waits for another, and the page stays usable while they run.
   const [scanning, setScanning] = useState<Record<number, string>>({});
+  // The live stage of each running scan ("Mapping the site", "Testing the
+  // site's own inputs", ...), so the button says what is happening rather
+  // than sitting on a blank spinner.
+  const [scanStage, setScanStage] = useState<Record<number, string>>({});
 
   async function scan(target: VulnTarget) {
     if (scanning[target.id]) {
@@ -679,6 +683,10 @@ export default function VulnerabilitiesPage({ isAdmin }: { isAdmin: boolean }) {
 
   function finishScan(targetId: number, name: string, result: VulnScan) {
     setScanning((current) => {
+      const { [targetId]: _gone, ...rest } = current;
+      return rest;
+    });
+    setScanStage((current) => {
       const { [targetId]: _gone, ...rest } = current;
       return rest;
     });
@@ -715,6 +723,11 @@ export default function VulnerabilitiesPage({ isAdmin }: { isAdmin: boolean }) {
 
           if (latest && latest.status !== "RUNNING") {
             finishScan(id, scanning[id], latest);
+          } else if (latest?.progress?.label) {
+            const label = latest.progress.label;
+            setScanStage((current) =>
+              current[id] === label ? current : { ...current, [id]: label },
+            );
           }
         }
       } catch {
@@ -1326,7 +1339,11 @@ export default function VulnerabilitiesPage({ isAdmin }: { isAdmin: boolean }) {
                         disabled={Boolean(scanning[target.id])}
                       >
                         <Play size={13} />
-                        {scanning[target.id] ? "Checking…" : "Check now"}
+                        {scanning[target.id]
+                          ? scanStage[target.id]
+                            ? `${scanStage[target.id]}…`
+                            : "Checking…"
+                          : "Check now"}
                       </button>
                     )}
                     {isAdmin && target.kind !== "import" && (

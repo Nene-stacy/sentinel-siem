@@ -1,5 +1,6 @@
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.core.permissions import (
@@ -108,6 +109,60 @@ def list_alerts(
         .limit(limit)
         .all()
     )
+
+
+@router.get("/stats")
+def alert_stats(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles(ORG_ADMIN, ANALYST, VIEWER)),
+):
+    """
+    True totals for the dashboard, counted in the database rather than by
+    the length of a page.
+
+    The list endpoint above is paginated (at most 100 rows a call), so a
+    dashboard that counted what it returned could never show more than a
+    page. These are COUNT/GROUP BY queries, so they stay cheap no matter
+    how many alerts a tenant has.
+    """
+
+    tenant = Alert.tenant_id == current_user.organization_id
+
+    total = db.query(func.count(Alert.id)).filter(tenant).scalar() or 0
+
+    by_status = {
+        str(status): int(count)
+        for status, count in db.query(Alert.status, func.count(Alert.id))
+        .filter(tenant)
+        .group_by(Alert.status)
+        .all()
+    }
+
+    severity_counts = {
+        int(severity): int(count)
+        for severity, count in db.query(Alert.severity, func.count(Alert.id))
+        .filter(tenant)
+        .group_by(Alert.severity)
+        .all()
+    }
+
+    sources = (
+        db.query(func.count(func.distinct(Alert.source))).filter(tenant).scalar() or 0
+    )
+
+    return {
+        "total": int(total),
+        "open": by_status.get("OPEN", 0),
+        "acknowledged": by_status.get("ACKNOWLEDGED", 0),
+        "resolved": by_status.get("RESOLVED", 0),
+        "closed": by_status.get("CLOSED", 0),
+        "by_status": by_status,
+        # Always the five severity buckets, zero-filled, so the UI can render
+        # them without guessing which levels are present.
+        "by_severity": {str(level): severity_counts.get(level, 0) for level in range(1, 6)},
+        "sources": int(sources),
+    }
+
 
 @router.post("/{alert_id}/explain", response_model=AlertResponse)
 def explain_alert(
