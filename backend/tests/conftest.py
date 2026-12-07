@@ -29,6 +29,7 @@ os.environ.setdefault("SEER_TEMPLATE_MAX_SECONDS", "5")
 
 # Keep any active testing a test triggers quick and bounded.
 os.environ.setdefault("SEER_ACTIVE_MAX_SECONDS", "20")
+os.environ.setdefault("SEER_ACTIVE_MAX_REQUESTS", "500")
 
 # The external engines are tested on their own by monkeypatching them
 # in. Everywhere else the native path is what is under test, so nmap

@@ -264,3 +264,54 @@ def test_status_change_creates_audit_record(
     assert audit_entry is not None
     assert audit_entry.details["previous_status"] == "OPEN"
     assert audit_entry.details["new_status"] == "ACKNOWLEDGED"
+
+
+def test_alert_stats_count_the_whole_tenant_not_just_a_page(client, test_environment, db_session):
+    """The dashboard reads /alerts/stats for its totals. The list endpoint is
+    capped at 100 rows a page, so stats must count in the database instead —
+    otherwise the dashboard can never show more than a page of alerts."""
+    org_a = test_environment["organization_a"].id
+
+    # 120 alerts for org A (well past the list's page cap), spread across
+    # severities and statuses, plus a couple of distinct sources.
+    extra = []
+    for i in range(120):
+        extra.append(
+            Alert(
+                tenant_id=org_a,
+                alert_type="failed_login",
+                source="SENTINEL" if i % 2 == 0 else "SYSMON",
+                rule_name="bulk",
+                title=f"bulk alert {i}",
+                description="x",
+                severity=(i % 5) + 1,
+                status="OPEN" if i % 3 else "RESOLVED",
+            )
+        )
+    db_session.add_all(extra)
+    db_session.commit()
+
+    # The list endpoint, even asking for the maximum, returns at most a page.
+    listed = client.get("/api/v1/alerts/?limit=100")
+    assert listed.status_code == 200
+    assert len(listed.json()) == 100
+
+    # Stats count everything: the 120 added plus alert_a already present.
+    stats = client.get("/api/v1/alerts/stats")
+    assert stats.status_code == 200
+    body = stats.json()
+
+    assert body["total"] == 121
+    assert sum(body["by_severity"].values()) == 121
+    assert body["by_status"]["OPEN"] + body["by_status"].get("RESOLVED", 0) == 121
+    assert body["sources"] == 2
+    # Severity buckets are always the five levels, zero-filled.
+    assert set(body["by_severity"].keys()) == {"1", "2", "3", "4", "5"}
+
+
+def test_alert_stats_are_isolated_per_tenant(client, test_environment):
+    """Org B's single alert must never show in Org A's totals."""
+    stats = client.get("/api/v1/alerts/stats")
+    assert stats.status_code == 200
+    # Only alert_a belongs to org A in the base fixture.
+    assert stats.json()["total"] == 1

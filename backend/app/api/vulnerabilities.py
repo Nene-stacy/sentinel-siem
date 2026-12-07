@@ -30,6 +30,7 @@ from app.services.vulnerability import (
     network,
     ingest,
     risk,
+    scan_progress,
     scanning,
     web,
 )
@@ -546,6 +547,9 @@ def _scan_out(scan) -> dict:
         "finished_at": scan.finished_at,
         "error": scan.error,
         "summary": scan.summary,
+        # What the scan is doing right now, for a scan still in flight. None
+        # once it is finished — the stored status and summary say the rest.
+        "progress": scan_progress.get(scan.target_id) if scan.status == "RUNNING" else None,
     }
 
 
@@ -977,15 +981,4 @@ def list_scans(
         .all()
     )
 
-    return [
-        {
-            "id": scan.id,
-            "target_id": scan.target_id,
-            "status": scan.status,
-            "started_at": scan.started_at,
-            "finished_at": scan.finished_at,
-            "error": scan.error,
-            "summary": scan.summary,
-        }
-        for scan in scans
-    ]
+    return [_scan_out(scan) for scan in scans]

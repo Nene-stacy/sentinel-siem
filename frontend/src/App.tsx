@@ -31,6 +31,7 @@ import {
   api,
   setAccessToken,
   type Alert,
+  type AlertStats,
   type User,
 } from "./lib/api";
 
@@ -150,6 +151,10 @@ export default function App() {
   const [password, setPassword] = useState("");
   const [user, setUser] = useState<User | null>(null);
   const [alerts, setAlerts] = useState<Alert[]>([]);
+  // True totals for the dashboard, counted in the database. The `alerts`
+  // list above is only the most recent page, so it is used for the recent
+  // table, never for the counts.
+  const [alertStats, setAlertStats] = useState<AlertStats | null>(null);
   const [activePage, setActivePage] = useState<Page>("Overview");
 
   const [loading, setLoading] = useState(false);
@@ -181,8 +186,12 @@ export default function App() {
     setError("");
 
     try {
-      const results = await api.getAlerts();
+      const [results, stats] = await Promise.all([
+        api.getAlerts(),
+        api.getAlertStats().catch(() => null),
+      ]);
       setAlerts(results);
+      if (stats) setAlertStats(stats);
     } catch (err) {
       setError(
         err instanceof Error ? err.message : "Unable to load alerts."
@@ -254,6 +263,7 @@ export default function App() {
       setAccessToken(null);
       setUser(null);
       setAlerts([]);
+      setAlertStats(null);
 
       setError(
         err instanceof Error ? err.message : "Unable to sign in."
@@ -268,7 +278,12 @@ export default function App() {
 
     const currentUser = await api.getMe();
     setUser(currentUser);
-    setAlerts(await api.getAlerts());
+    const [alertRows, stats] = await Promise.all([
+      api.getAlerts(),
+      api.getAlertStats().catch(() => null),
+    ]);
+    setAlerts(alertRows);
+    if (stats) setAlertStats(stats);
     setChallenge("");
     setTwoFactorCode("");
   }
@@ -301,6 +316,7 @@ export default function App() {
     setAccessToken(null);
     setUser(null);
     setAlerts([]);
+    setAlertStats(null);
     setPassword("");
     setActivePage("Overview");
     setError("");
@@ -314,11 +330,28 @@ export default function App() {
     (alert) => alert.severity >= 4
   );
 
+  // Dashboard numbers come from the database-wide stats when they loaded, so
+  // they reflect every alert, not just the most recent page. They fall back
+  // to the retrieved list only if the stats call failed.
+  const totalAlertCount = alertStats?.total ?? alerts.length;
+  const openCount = alertStats?.open ?? openAlerts.length;
+  const highCount = alertStats
+    ? (alertStats.by_severity["4"] ?? 0) + (alertStats.by_severity["5"] ?? 0)
+    : highAlerts.length;
+  const sourceCount = alertStats?.sources ?? new Set(alerts.map((a) => a.source)).size;
+  const acknowledgedCount =
+    alertStats?.acknowledged ??
+    alerts.filter((a) => a.status?.toUpperCase() === "ACKNOWLEDGED").length;
+  const resolvedCount =
+    alertStats?.resolved ??
+    alerts.filter((a) => a.status?.toUpperCase() === "RESOLVED").length;
 
   const severityCounts = [5, 4, 3, 2, 1].map((severity) => ({
     severity,
     label: severityLabel(severity),
-    count: alerts.filter((alert) => alert.severity === severity).length,
+    count: alertStats
+      ? alertStats.by_severity[String(severity)] ?? 0
+      : alerts.filter((alert) => alert.severity === severity).length,
   }));
 
   if (linkScreen) {
@@ -516,8 +549,8 @@ export default function App() {
                     <Icon size={18} strokeWidth={1.8} />
                     <span>{item.name}</span>
 
-                    {item.name === "Alerts" && openAlerts.length > 0 && (
-                      <span className="nav-count">{openAlerts.length}</span>
+                    {item.name === "Alerts" && openCount > 0 && (
+                      <span className="nav-count">{openCount}</span>
                     )}
 
                     {item.name === "Response Management" && pendingApprovals > 0 && (
@@ -627,14 +660,14 @@ export default function App() {
                 <MetricCard
                   icon={<Bell size={19} />}
                   label="Total alerts"
-                  value={alerts.length}
-                  note="Alerts retrieved from SEER"
+                  value={totalAlertCount}
+                  note="All alerts in SEER"
                 />
 
                 <MetricCard
                   icon={<AlertTriangle size={19} />}
                   label="Open alerts"
-                  value={openAlerts.length}
+                  value={openCount}
                   note="Currently awaiting review"
                   accent="warning"
                 />
@@ -642,7 +675,7 @@ export default function App() {
                 <MetricCard
                   icon={<ShieldAlert size={19} />}
                   label="High / Critical"
-                  value={highAlerts.length}
+                  value={highCount}
                   note="Severity 4 and 5"
                   accent="danger"
                 />
@@ -650,7 +683,7 @@ export default function App() {
                 <MetricCard
                   icon={<Network size={19} />}
                   label="Alert sources"
-                  value={new Set(alerts.map((a) => a.source)).size}
+                  value={sourceCount}
                   note="Distinct reporting sources"
                 />
               </section>
@@ -660,15 +693,15 @@ export default function App() {
                   <div className="panel-heading">
                     <div>
                       <h3>Alert severity</h3>
-                      <p>Distribution of retrieved alerts</p>
+                      <p>Distribution across all alerts</p>
                     </div>
                     <BarChart3 size={19} />
                   </div>
 
                   <div className="severity-list">
                     {severityCounts.map((item) => {
-                      const percentage = alerts.length
-                        ? (item.count / alerts.length) * 100
+                      const percentage = totalAlertCount
+                        ? (item.count / totalAlertCount) * 100
                         : 0;
 
                       return (
@@ -703,30 +736,22 @@ export default function App() {
 
                   <div className="status-summary">
                     <div className="status-number">
-                      <strong>{openAlerts.length}</strong>
+                      <strong>{openCount}</strong>
                       <span>Open</span>
                     </div>
                     <div className="status-number">
-                      <strong>
-                        {alerts.filter(
-                          (a) => a.status?.toUpperCase() === "ACKNOWLEDGED"
-                        ).length}
-                      </strong>
+                      <strong>{acknowledgedCount}</strong>
                       <span>Acknowledged</span>
                     </div>
                     <div className="status-number">
-                      <strong>
-                        {alerts.filter(
-                          (a) => a.status?.toUpperCase() === "RESOLVED"
-                        ).length}
-                      </strong>
+                      <strong>{resolvedCount}</strong>
                       <span>Resolved</span>
                     </div>
                   </div>
 
                   <div className="status-note">
                     <Clock3 size={15} />
-                    Based on the alerts currently returned by the API.
+                    Counted across all alerts in SEER.
                   </div>
                 </div>
               </section>

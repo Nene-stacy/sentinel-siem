@@ -1,41 +1,69 @@
+<div align="center">
+
 # SEER
 
-**An open-source virtual security operations centre(SOC) for organizations that have no security team.**
+### An open-source virtual Security Operations Centre for organizations with no security team.
 
-SEER watches your systems for attacks, responds safely, and finds
-vulnerabilities in your networks, servers, web applications, APIs and source
-code, then tells you in plain language what it found and how to fix it. It is
-self-hosted, so your logs and scan results stay with you.
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Self-hosted](https://img.shields.io/badge/deploy-self--hosted-success.svg)](#quick-start)
+[![Docker](https://img.shields.io/badge/runs%20on-Docker%20Compose-2496ED.svg)](#quick-start)
+[![PRs welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](#contributing)
 
-> Built so that an organization without a security team can handle security as
-> though it had one.
-> It's target is small and medium size organizations/companies, Open source org, etc.
+**SEER watches your systems for attacks, responds safely, and hunts for vulnerabilities across your networks, servers, web apps, APIs and source code — then tells you, in plain language, what it found and how to fix it.**
+
+Self-hosted, so your logs and scan results never leave your infrastructure. No Nessus, Qualys or paid scanner required.
+
+</div>
+
+---
+
+
+<div align="center">
+
+
+## Why SEER
+
+Most security tools assume you already have a security team to run them. SEER is built for the organizations that don't — the ones shipping products to market who need to know their systems are watched and their software is checked *before* something goes wrong. It does the work a junior SOC and a vulnerability scanner would, autonomously, and hands you a named, prioritised list a developer or a pen tester can act on.
+
+> Built so that an organization without a security team can handle security as though it had one.
 
 ## What it does
 
+| | |
+|---|---|
+| **Watch — SIEM** | Collects logs from Linux and Windows hosts, firewalls, web servers, email platforms and the SEER agent. Detects brute force, suspicious logins, port scans, phishing, malware behaviour and network attacks, and groups related alerts into a single incident. |
+| **Respond — SOAR** | Investigates, enriches, notifies and — with approval — contains: block an IP, lock an account, end a session. Actions are limited, reversible, approved where destructive, and fully audited. |
+| **Find weaknesses** | Scans networks, servers, web apps, APIs and source code on its own, ranks findings by what matters to *your* organization, and explains each fix. |
 
-| **Watch (SIEM)** | Collects logs from Linux and Windows servers, firewalls, web servers, email platforms and the SEER agent. Detects brute force, suspicious logins, port scans, phishing, malware signals and network attacks. Groups related alerts into one incident. |
-| **Respond (SOAR)** | Investigates, enriches, notifies, and, with approval, contains: block an IP, lock an account, end a session. Actions are limited, reversible, approved where destructive, and audited. |
-| **Find weaknesses** | Scans networks, servers, web apps, APIs and code on its own. No Nessus, Qualys or paid scanner required. |
+### Monitoring (SIEM)
+
+SEER normalises Windows Security and **Sysmon** events, Linux auth logs, firewall/IPS lines, web-server logs and email-platform events, then raises alerts on both single events and patterns over time:
+
+- **Account & access** — brute force, failed-then-success logins, Kerberos failures, privileged-group changes, account lockouts, audit-log clearing.
+- **Windows threat activity** — malicious PowerShell (download cradles, encoded/hidden runs, AMSI bypass, in-memory loaders), credential theft (Mimikatz, LSASS dumps, SAM/NTDS extraction), living-off-the-land tools (certutil/bitsadmin downloaders, mshta, regsvr32 squiblydoo, rundll32 abuse, WMIC exec, PsExec), **Office/PDF apps spawning a shell**, dropped executables (temp, Downloads, **Startup folder**, disguised double extensions), and registry **persistence** (Run keys, Winlogon, AppInit DLLs, IFEO, services).
+- **Network** — port scans and connection patterns.
+- **Detection content is MITRE ATT&CK-tagged** and tuned to avoid alerting on ordinary administration. Teams can add their own rules through the detection-rules API.
+
+### Response (SOAR)
+
+Investigate and enrich an alert, notify by webhook, and contain with approval — block an IP, lock an account, end a session. Agent commands are **signed, single-use and expire in ten minutes**; blocks and locks expire on their own; destructive actions require sign-off; everything is audited.
 
 ### Vulnerability assessment
 
 SEER finds problems six ways:
 
-1. **Network and service scan**: open ports, product and version identification (Nmap is built in and run by SEER), known-vulnerable releases, services that allow unauthenticated access.
-2. **Web scan**: TLS, exposed files and admin consoles (`.git`, `.env`, phpMyAdmin, Actuator…), secrets, source maps and personal data in pages and scripts, API surface, CORS, software versions. Missing headers are listed separately as hardening advice, not vulnerabilities.
-3. **Template engine**: checks for specific known CVEs using the community Nuclei template format, interpreted safely by SEER's own engine and **refreshed every 24 hours**.
-4. **Active testing** (opt-in per target): confirms SQL injection (error-based, blind boolean, UNION, and blind time-based across MySQL/PostgreSQL/SQL Server/Oracle), command injection (Unix and Windows), template injection, path traversal, reflected XSS (HTML, attribute and JavaScript contexts), stored XSS, XXE, **blind SSRF and blind XXE confirmed by an out-of-band callback to SEER**, host header injection, unauthenticated record exposure, login weaknesses, open redirects, header injection and stack-trace disclosure, without exploiting them. These run against **API endpoints and JSON bodies** (read from the OpenAPI spec) as well as web pages, and — when you provide a test login — against the **signed-in** surface. Each finding carries its own evidence and fix.
-5. **Code scanning**: static analysis of source code (taint analysis for Python; rules for JavaScript/TypeScript, PHP, Java, Kotlin, Ruby, Go, C#), hard-coded secrets, vulnerable dependencies (OSV), and Docker, Compose, nginx, Kubernetes and Terraform misconfigurations.
-6. **Other engines**: optional OWASP ZAP integration; import of Nessus, Trivy and ZAP reports.
+1. **Network & service scan** — open ports, product/version identification (Nmap is built in and driven by SEER), known-vulnerable releases, services that allow unauthenticated access.
+2. **Web scan** — TLS, exposed files and admin consoles (`.git`, `.env`, phpMyAdmin, Spring Actuator…), secrets/source-maps/PII in pages and scripts, API surface, CORS, software versions, **directory listing**, and **debug-mode / verbose-error disclosure**. Missing security headers are listed separately as hardening advice, not as vulnerabilities. A **JavaScript-rendering crawler** maps single-page apps, so inputs that only exist after the browser runs the page are tested too.
+3. **Template engine** — specific known-CVE checks in the community Nuclei template format, interpreted safely by SEER's own engine and **refreshed every 24 hours**.
+4. **Active testing** (opt-in per target) — confirms SQL injection (error-based, blind boolean, UNION, and blind time-based across MySQL/PostgreSQL/SQL Server/Oracle), command injection (Unix and Windows), template injection, path traversal, reflected and stored XSS, XXE, **blind SSRF and blind XXE confirmed by an out-of-band callback**, host-header injection, unauthenticated record exposure, login weaknesses, open redirects, header injection and stack-trace disclosure — **confirming, never exploiting**. These run against **API endpoints and JSON bodies** (read from the OpenAPI spec) and, when you provide a test login, against the **signed-in** surface. Scans are time-bounded and report live progress, so they finish fast and never hang.
+5. **Code scanning** — static analysis of source (taint analysis for Python; rules for JavaScript/TypeScript, PHP, Java, Kotlin, Ruby, Go, C#), hard-coded secrets, vulnerable dependencies (OSV), and Docker, Compose, nginx, Kubernetes and Terraform misconfigurations.
+6. **Other engines** — optional OWASP ZAP integration; import of Nessus, Trivy and ZAP reports.
 
-Findings are ranked by what matters to *your* organization (known exploitation,
-internet exposure, asset criticality, live attacks against the asset) and come
-with deadlines a small team can meet.
+Findings are ranked by what matters to *your* organization — known exploitation, internet exposure, asset criticality, live attacks against the asset — and come with deadlines a small team can meet.
 
 ## Quick start
 
-Requires Docker with Compose v2.
+Requires **Docker with Compose v2**.
 
 ```bash
 git clone https://github.com/Nene-stacy/sentinel-siem.git
@@ -63,9 +91,28 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 docker compose up -d --build
 ```
 
-Open `https://<SEER_SITE_ADDRESS>`. Full steps, including creating the first
-administrator and optional components, are in
-[docs/02-install.md](docs/02-install.md).
+Open `https://<SEER_SITE_ADDRESS>`. Full steps — including creating the first administrator and optional components — are in [docs/02-install.md](docs/02-install.md).
+
+## Architecture
+
+```
+            ┌─────────────┐      HTTPS      ┌──────────────┐
+  Browser ──►   Caddy     ├────────────────►│   FastAPI    │
+            │  (TLS, proxy)│                 │   backend    │
+            └─────────────┘                 └──────┬───────┘
+                                                   │
+             log shippers / agent ───► /ingest ────┤
+                                                   │
+                                   ┌───────────────┼───────────────┐
+                                   ▼               ▼               ▼
+                             PostgreSQL        Ollama          scan engines
+                          (events, alerts,   (local LLM for   (web / network /
+                           findings, tenants) alert readings)   code / host)
+```
+
+**Backend** — Python, FastAPI, SQLAlchemy, Alembic, Pydantic.
+**Frontend** — React 19, Vite, TypeScript.
+**Data** — PostgreSQL. **Edge** — Caddy (automatic TLS). **AI readings** — a local Ollama model, so alert explanations never leave your server. Everything runs under one `docker compose up`.
 
 ## Documentation
 
@@ -83,48 +130,46 @@ administrator and optional components, are in
 ## Safety by design
 
 - Every scan target needs an ownership statement; private, loopback and cloud-metadata addresses are refused for web scans.
-- Active testing is off by default, enabled per target by an administrator, budgeted, and confirms rather than exploits.
+- Active testing is off by default, enabled per target by an administrator, budgeted, and **confirms rather than exploits**.
 - Vulnerability templates are data, never executed code. Uploaded code is analysed, never run.
 - Destructive response actions require approval. Agent commands are signed, single-use and expire in ten minutes. Blocks and locks expire on their own.
 - Every record is scoped to an organization; one tenant cannot see another's data.
 
-## Honest limits
-
-A clean scan means SEER's checks found nothing, not that a system is secure.
-Network scanning covers common TCP ports, not every port. Active testing covers
-thirteen classes, not every bug, and tests as an unauthenticated visitor. Code analysis is deepest for Python. Version
-matches can be false positives when vendors back-port fixes. Each finding states
-its confidence. SEER is the always-on first line; high-value systems still
-deserve periodic professional testing. See
-[the vulnerability chapter](docs/06-vulnerability-assessment.md#what-a-clean-result-does-and-does-not-mean).
-
 ## Credentialed scanning
 
-Give a target a test login and SEER scans the pages behind it. Give a host SSH
-access and SEER reads its installed packages and flags the vulnerable ones — the
-ones a port scan cannot see. Credentials are stored encrypted and never shown.
+Give a target a test login and SEER scans the pages behind it. Give a host SSH access and SEER reads its installed packages and flags the vulnerable ones — the ones a port scan cannot see. Credentials are stored encrypted and never shown.
+
+## Honest limits
+
+A clean scan means SEER's checks found nothing, not that a system is secure. Network scanning covers common TCP ports, not every port. Active testing covers the classes listed above, not every bug. Code analysis is deepest for Python. Version matches can be false positives when vendors back-port fixes — each finding states its confidence. SEER is the always-on first line; high-value systems still deserve periodic professional testing. See [the vulnerability chapter](docs/06-vulnerability-assessment.md#what-a-clean-result-does-and-does-not-mean).
 
 ## Roadmap
 
 - Governance, risk and compliance (GRC) module mapping findings to controls
 - Git repository connection and SARIF import (Semgrep, CodeQL, Bandit)
+- Cookie and HTTP-header injection testing
 - IDOR / authorisation testing across two signed-in users
-- MobSF import for mobile apps
+- Mobile app scanning (APK/IPA static analysis + backend-API testing); MobSF import
 - Windows agent
 
 ## Development
 
 ```bash
+# backend
 cd backend && pip install -r requirements.txt && pytest tests
+
+# frontend
 cd ../frontend && npm ci && npx tsc -b && npx vite build
 ```
 
+## Contributing
+
+Contributions are welcome. Open an issue to discuss a change, then send a pull request with tests for anything new. Please keep detection content specific and well-sourced, and never add anything that exploits rather than confirms.
+
 ## Security
 
-Please report vulnerabilities in SEER privately to the maintainers rather than
-opening a public issue.
+Please report vulnerabilities in SEER **privately** to the maintainers rather than opening a public issue.
 
-## Licence
+## License
 
-A licence has not been added yet. Until one is, all rights are reserved. The
-maintainers plan to publish SEER under an OSI-approved open-source licence.
+SEER is released under the [MIT License](LICENSE) — free to use, modify and distribute, including commercially, with attribution. See the [LICENSE](LICENSE) file for the full text.

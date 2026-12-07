@@ -11,6 +11,7 @@ event data flattened), and flat exports ({"EventID", "Computer",
 import re
 from typing import Any
 
+from app.services.ingestion.adapters import windows_threats
 from app.services.ingestion.base import (
     NormalizedEvent,
     Signal,
@@ -62,24 +63,6 @@ PRIVILEGED_GROUPS = {
     "backup operators",
 }
 
-# Command lines that are strong attack indicators on their own.
-SUSPICIOUS_COMMANDS = [
-    (re.compile(r"vssadmin(\.exe)?\s+delete\s+shadows", re.I),
-     "shadow_copy_deletion", "Shadow copies deleted (ransomware behaviour)", 5, "T1490"),
-    (re.compile(r"wbadmin(\.exe)?\s+delete\s+catalog", re.I),
-     "backup_catalog_deletion", "Backup catalog deleted", 5, "T1490"),
-    (re.compile(r"powershell.*\s-(e|en|enc|encodedcommand)\s+[A-Za-z0-9+/=]{20,}", re.I),
-     "encoded_powershell", "Encoded PowerShell command executed", 4, "T1059.001"),
-    (re.compile(r"mimikatz|sekurlsa::|lsadump::", re.I),
-     "credential_dumping_tool", "Credential dumping tool executed", 5, "T1003"),
-    (re.compile(r"procdump.*lsass|comsvcs\.dll.*minidump", re.I),
-     "lsass_dump", "LSASS memory dump attempted", 5, "T1003.001"),
-    (re.compile(r"certutil.*-urlcache.*-f", re.I),
-     "certutil_download", "certutil used to download a file", 4, "T1105"),
-    (re.compile(r"wevtutil(\.exe)?\s+cl\s", re.I),
-     "event_log_cleared_cli", "Event log cleared from the command line", 5, "T1070.001"),
-]
-
 LSASS = re.compile(r"\\lsass\.exe$", re.I)
 
 # When a shipper sends Windows "string inserts" (an ordered list)
@@ -106,6 +89,8 @@ SYSMON_INSERTS = {
     3: {3: "ProcessId", 4: "Image", 5: "User", 6: "Protocol", 9: "SourceIp",
         11: "SourcePort", 14: "DestinationIp", 16: "DestinationPort"},
     10: {3: "SourceProcessId", 5: "SourceImage", 8: "TargetImage"},
+    11: {3: "ProcessId", 4: "Image", 5: "TargetFilename"},
+    13: {3: "EventType", 4: "ProcessId", 5: "Image", 6: "TargetObject", 7: "Details"},
     22: {3: "ProcessId", 4: "QueryName"},
 }
 
@@ -283,21 +268,43 @@ class WindowsEventAdapter:
         event.username = clean(_first(data, "User"))
 
         if event_id == 1:
-            event.metadata["parent_image"] = clean(_first(data, "ParentImage"))
+            parent_image = clean(_first(data, "ParentImage"))
+            event.metadata["parent_image"] = parent_image
             event.metadata["hashes"] = clean(_first(data, "Hashes"))
 
-            command_line = event.process_command_line or ""
+            signal = windows_threats.inspect_process(
+                event.process_name, event.process_command_line,
+                parent_image, event.hostname,
+            )
 
-            for pattern, rule, title, severity, technique in SUSPICIOUS_COMMANDS:
-                if pattern.search(command_line):
-                    event.severity = severity
-                    event.signal = Signal(
-                        rule=rule,
-                        title=f"{title} on {event.hostname}",
-                        severity=severity,
-                        mitre_techniques=[technique],
-                    )
-                    break
+            if signal is not None:
+                event.severity = signal.severity
+                event.signal = signal
+
+        elif event_id == 11:
+            target = clean(_first(data, "TargetFilename", "TargetFileName"))
+            event.metadata["target_filename"] = target
+
+            signal = windows_threats.inspect_file(
+                target, event.process_name, event.hostname
+            )
+
+            if signal is not None:
+                event.severity = signal.severity
+                event.signal = signal
+
+        elif event_id in (12, 13):
+            target_object = clean(_first(data, "TargetObject"))
+            details = clean(_first(data, "Details"))
+            event.metadata["registry_key"] = target_object
+
+            signal = windows_threats.inspect_registry(
+                target_object, details, event.hostname
+            )
+
+            if signal is not None:
+                event.severity = signal.severity
+                event.signal = signal
 
         elif event_id == 3:
             event.source_ip = clean(_first(data, "SourceIp"))
