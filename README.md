@@ -32,7 +32,7 @@ Most security tools assume you already have a security team to run them. SEER is
 | | |
 |---|---|
 | **Watch — SIEM** | Collects logs from Linux and Windows hosts, firewalls, web servers, email platforms and the SEER agent. Detects brute force, suspicious logins, port scans, phishing, malware behaviour and network attacks, and groups related alerts into a single incident. |
-| **Respond — SOAR** | Investigates, enriches, notifies and — with approval — contains: block an IP, lock an account, end a session. Actions are limited, reversible, approved where destructive, and fully audited. |
+| **Respond — SOAR** | Investigates, enriches, notifies and with approval contains: block an IP, lock an account, end a session. Actions are limited, reversible, approved where destructive, and fully audited. |
 | **Find weaknesses** | Scans networks, servers, web apps, APIs and source code on its own, ranks findings by what matters to *your* organization, and explains each fix. |
 
 ### Monitoring (SIEM)
